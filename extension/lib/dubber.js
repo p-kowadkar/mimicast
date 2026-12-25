@@ -3,6 +3,9 @@
 //   video    an HTMLVideoElement (or anything shaped like one)
 //   context  an AudioContext
 //   getClip  async (line) => ({ samples, rate })  mono sound for one line, or throws
+//   lines    { index, start, end, text, who, mood }; who and mood are optional and go back to getClip
+//   original the original-language lines { start, end }, to know when the actors are talking
+//   keep     { start, end } moments where the original must be heard, like a scream
 //   blocked  () => true while something else is on screen, like an ad
 (function (root) {
   "use strict";
@@ -30,7 +33,7 @@
         last.text += ` ${line.text}`;
         last.end = Math.max(last.end, line.end);
       } else {
-        units.push({ index: line.index, start: line.start, end: line.end, text: line.text });
+        units.push({ index: line.index, start: line.start, end: line.end, text: line.text, who: line.who, mood: line.mood });
       }
     }
     units.forEach((unit, i) => { unit.room = (units[i + 1]?.start ?? Infinity) - unit.start; });
@@ -38,8 +41,8 @@
   }
 
   class Dubber {
-    constructor({ video, context, lines, original = [], getClip, blocked = () => false, onProblem = () => {}, ...settings }) {
-      Object.assign(this, { video, context, original, getClip, blocked, onProblem }, { set: { ...DEFAULTS, ...settings } });
+    constructor({ video, context, lines, original = [], keep = [], getClip, blocked = () => false, onProblem = () => {}, ...settings }) {
+      Object.assign(this, { video, context, original, keep, getClip, blocked, onProblem }, { set: { ...DEFAULTS, ...settings } });
       this.units = group(lines);
       this.clips = new Map();    // unit position -> { state, samples, rate, tries, after }
       this.booked = new Map();   // unit position -> { node, gain, at, until, checked }
@@ -127,18 +130,37 @@
 
     async fetch(i, tries) {
       this.loading++;
-      this.clips.set(i, { state: "loading", tries });
+      const mine = { state: "loading", tries };
+      this.clips.set(i, mine);
+      const put = (clip) => { if (this.clips.get(i) === mine) this.clips.set(i, clip); }; // unless it was recast meanwhile
       try {
         const { samples, rate } = await this.getClip(this.units[i]);
         const clean = Sound.trim(samples, rate);
         if (!clean.length) throw new Error("A clip came back silent.");
-        this.clips.set(i, { state: "ready", samples: clean, rate });
+        put({ state: "ready", samples: clean, rate });
       } catch (problem) {
-        this.clips.set(i, { state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
+        put({ state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
         if (this.running) this.onProblem(problem, this.units[i]);
       } finally {
         this.loading--;
       }
+    }
+
+    // Someone's voice or a line's speaker changed: fetch the lines still to come again.
+    recast(change) {
+      const now = this.video.currentTime;
+      let playing = false;
+      this.units.forEach((unit, i) => {
+        if (!change(unit) || unit.start < now) return;
+        playing ||= this.booked.has(i);
+        this.clips.delete(i);
+      });
+      if (playing) this.restart();
+    }
+
+    current() {
+      const now = this.video.currentTime;
+      return this.units.findLast((u) => u.start <= now + 0.1 && now < Math.max(u.end, u.start + 2)) || null;
     }
 
     // The first line that still has something to say at this moment. Speech can outlast its caption.
@@ -245,6 +267,8 @@
       const under = this.original.filter((o) => o.start > unit.start - 0.6 && o.start < next - 0.3 && o.start < unit.end + 0.5);
       for (const line of under) { from = Math.min(from, line.start); to = Math.max(to, line.end); }
       if (!under.length) to = Math.max(to, Math.min(unit.end, to + 3));
+      const noise = this.keep.find((k) => k.start >= unit.start + 0.3 && k.start < to);
+      if (noise) to = Math.max(noise.start, unit.start + lasts);
       return { from: from - 0.15, to: Math.min(to + 0.1, Math.max(next, unit.start + lasts)) };
     }
 
@@ -254,7 +278,8 @@
       const windows = [...this.quiet.values()];
       const now = windows.some((w) => time >= w.from && time < w.to);
       // Stay down through short gaps, so the sound doesn't pump up and down between lines.
-      const soon = this.volume !== null && windows.some((w) => w.from > time && w.from - time < this.set.join);
+      const noise = this.keep.some((k) => time > k.start - 0.2 && time < k.end);
+      const soon = !noise && this.volume !== null && windows.some((w) => w.from > time && w.from - time < this.set.join);
       if (!now && !soon && this.volume === null) return;
       if (this.volume === null) { this.volume = this.video.volume; this.ours = this.volume; }
       const goal = now || soon ? this.volume * this.set.under : this.volume;
@@ -292,7 +317,7 @@
         onTime: late.filter((ms) => ms <= 200).length, worst: late.length ? Math.max(...late) : 0,
         cut: this.cut.size, missed: this.missed.size, readyAhead: ready,
         detail: this.units.map((u, i) => ({
-          line: u.index + 1, at: u.start, text: u.text, ms: this.started.get(i) ?? null,
+          line: u.index + 1, at: u.start, text: u.text, who: u.who, mood: u.mood, ms: this.started.get(i) ?? null,
           note: this.missed.has(i) ? "clip not ready in time" : this.cut.has(i) ? "end cut to fit" : "",
         })).filter((row, i) => row.ms !== null || this.missed.has(i)),
       };

@@ -20,9 +20,10 @@ async function until(check, ms, what) {
 
 const track = (count, gap, words) => JSON.stringify({ events: Array.from({ length: count }, (_, i) => (
   { tStartMs: 1500 + i * gap, dDurationMs: gap - 200, segs: [{ utf8: `${words} ${i + 1}.` }] })) });
-const REPLIES = { en: track(211, 2000, "Someone took it, line"), ja: track(251, 1700, "だれか"), ko: track(90, 2000, "누가") };
+const REPLIES = { en: track(211, 2000, "Someone took it, line").replace("line 4.", "Aaargh."), ja: track(251, 1700, "だれか"), ko: track(90, 2000, "누가") };
 
-let token;
+let token, log;
+const spokenBy = (text) => fs.readFileSync(log, "utf8").split("\n").filter(Boolean).map((row) => JSON.parse(row)).filter((c) => c.text && [`${text}.`, `${text}!`].includes(c.text)).at(-1);
 const running = [];
 
 test.before(async () => {
@@ -35,10 +36,11 @@ test.before(async () => {
     child.stderr.on("data", (d) => { text += d; });
     child.on("exit", () => fail(new Error(text)));
   });
-  await launch([path.join(__dirname, "fake_sarvam.py"), "8799", "0.3"], {}, /ready/);
+  log = path.join(data, "calls.jsonl");
+  await launch([path.join(__dirname, "fake_sarvam.py"), "8799", "0.3", log], {}, /ready/);
   const said = await launch([path.join(ROOT, "helper", "helper.py")], {
     MIMICAST_DATA: data, MIMICAST_CONFIG: path.join(data, "config.json"), SARVAM_API_KEY: "test-key",
-    MIMICAST_API_URL: "http://127.0.0.1:8799/text-to-speech",
+    MIMICAST_API_URL: "http://127.0.0.1:8799",
   }, /Ctrl\+C/);
   token = said.match(/token\s+(\S+)/)[1];
 });
@@ -59,7 +61,7 @@ function background(stored) {
   });
 }
 
-function youtube({ video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, stored = { token } } = {}) {
+function youtube({ video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, stored = { token }, cast = true } = {}) {
   const dom = new JSDOM('<!doctype html><body><div id="movie_player"><video></video></div></body>', {
     url: `https://www.youtube.com/watch?v=${video}`, runScripts: "outside-only", pretendToBeVisual: true,
   });
@@ -85,7 +87,7 @@ function youtube({ video = "kosys", languages = ["ja", "en"], captionsOn = false
       if (value.languageCode && value.languageCode !== state.track.languageCode) request(value.languageCode);
       state.track = value;
     },
-    getPlayerResponse: () => ({ videoDetails: { videoId: state.shown }, captions: { playerCaptionsTracklistRenderer: {
+    getPlayerResponse: () => ({ videoDetails: { videoId: state.shown, title: "Episode 4", author: "OPAP" }, captions: { playerCaptionsTracklistRenderer: {
       captionTracks: languages.map((l) => ({ languageCode: l, name: { simpleText: l } })) } } }),
   });
   if (captionsOn) player.setOption("captions", "track", { languageCode: "en" });
@@ -120,15 +122,17 @@ function youtube({ video = "kosys", languages = ["ja", "en"], captionsOn = false
   const attach = window.Element.prototype.attachShadow;
   window.Element.prototype.attachShadow = function (options) { panel = attach.call(this, options); return panel; };
   const send = background(stored);
-  window.chrome = { runtime: { id: "me", sendMessage: send } };
+  const refuse = async (message) => (message.type === "cast" ? { ok: true, data: { state: "failed", error: "no credits" } } : send(message));
+  window.chrome = { runtime: { id: "me", sendMessage: cast ? send : refuse } };
   // jsdom leaves event.source empty; browsers fill it in.
   window.postMessage = (data) => setTimeout(() => window.dispatchEvent(new window.MessageEvent("message", { data: structuredClone(data), source: window })), 0);
   for (const name of ["lib/captions.js", "lib/audio.js", "lib/dubber.js", "content.js"]) window.eval(read(name));
 
   return {
     window, state, sounds, levels, element,
-    text: () => [...panel.querySelectorAll("p")].filter((p) => !p.hidden).map((p) => p.textContent).join(" | "),
+    text: () => [...panel.querySelectorAll(".box > p")].filter((p) => !p.hidden).map((p) => p.textContent).join(" | "),
     press: () => panel.querySelector("button.main").click(),
+    panel: () => panel,
     play: () => { from = performance.now(); element.dispatchEvent(new window.Event("play")); },
     choose: (name, text) => {
       const input = panel.querySelector("input[type=file]");
@@ -148,14 +152,43 @@ test("dubs a page: every line in hand first, each on time, the original lowered,
   assert.equal(page.sounds.length, 0);
   await until(() => page.text().includes("plus 251 in Japanese"), 5000, "the original's captions");
   assert.equal(Object.keys(page.state.track).length, 0);
-  await until(() => /[3-9] ready ahead|\d\d ready ahead/.test(page.text()), 8000, "clips");
+  await until(() => /Casting|Choosing|Reading|Working/.test(page.text()), 5000, "the cast to start");
+  await until(() => /[3-9] ready ahead|\d\d ready ahead/.test(page.text()), 40000, "clips");
   page.play();
   await wait(12000);
   assert.ok(page.sounds.length >= 5, `${page.sounds.length} sounds`);
-  page.sounds.forEach((at, i) => assert.ok(Math.abs(at - (1.5 + i * 2)) < 0.1, `line ${i + 1} at ${at}`));
+  const due = [1.5, 3.5, 5.5, 9.5, 11.5]; // the fourth line is a scream, so the original keeps it
+  page.sounds.slice(0, 5).forEach((at, i) => assert.ok(Math.abs(at - due[i]) < 0.1, `sound ${i + 1} at ${at}`));
+  const [first, second, third] = [1, 2, 3].map((n) => spokenBy(`Someone took it, line ${n}`));
+  assert.equal(first.speaker, third.speaker);
+  assert.notEqual(first.speaker, second.speaker);
+  assert.equal(third.text.at(-1), "!");
+  assert.ok(third.loudness > 1);
+  assert.match(page.panel().querySelector("summary").textContent, /Now: (Akane|Uyagawa), (angry|neutral)/);
   assert.match(page.text(), /(\d+) of \1 on time/);
   assert.equal(Math.min(...page.levels), 0);
-  assert.ok(!/Sarvam|helper/i.test(page.text()), page.text());
+  assert.ok(!/Sarvam|helper|failed/i.test(page.text()), page.text());
+
+  // Swap a voice, and correct the line that's playing.
+  const rows = () => [...page.panel().querySelectorAll(".who")];
+  assert.deepEqual(rows().slice(0, 2).map((r) => r.children[1].textContent.split(" ")[0]), ["Akane", "Uyagawa"]);
+  const select = rows()[1].querySelector("select");
+  assert.equal(page.panel().querySelectorAll("optgroup").length % 2, 0);
+  select.value = "rustom_en_suspense";
+  select.dispatchEvent(new page.window.Event("change"));
+  await until(() => rows()[1].querySelector("select").value === "rustom_en_suspense" && spokenBy("Someone took it, line 1").speaker, 3000, "the new voice");
+  await until(() => fs.readFileSync(log, "utf8").includes('"rustom_en_suspense"') && [10, 12, 14, 16].some((n) => spokenBy(`Someone took it, line ${n}`)?.speaker === "rustom_en_suspense"), 5000, "coming lines in the new voice");
+  const before = rows().map((r) => r.children[1].textContent).join();
+  page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { code: "Digit3", altKey: true }));
+  await until(() => rows().map((r) => r.children[1].textContent).join() !== before, 3000, "the corrected line");
+});
+
+test("carries on in one voice when casting fails", async (t) => {
+  const page = youtube({ video: "nocast", languages: ["en"], cast: false });
+  t.after(() => page.close());
+  page.press();
+  await until(() => /One voice for now\. Casting failed: no credits/.test(page.text()), 8000, page.text());
+  await until(() => /[1-9]\d* ready ahead/.test(page.text()), 8000, "clips");
 });
 
 test("captions already on at page load, then a second watch from saved clips", async (t) => {
@@ -166,7 +199,7 @@ test("captions already on at page load, then a second watch from saved clips", a
   await until(() => page.text().includes("plus 251 in Japanese"), 5000, "the original's captions");
   assert.equal(page.state.track.languageCode, "en");
   assert.equal(page.state.requests.filter((r) => r === "en").length, 2, "once by the page, once when put back");
-  await until(() => /0 voiced, [1-9]/.test(page.text()), 5000, "saved clips");
+  await until(() => /, [1-9]\d from saved/.test(page.text()), 15000, "saved clips");
 });
 
 test("a Korean show loads the same way", async (t) => {

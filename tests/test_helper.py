@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -22,7 +23,7 @@ class HelperTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.data = Path(self.temp.name)
         self.sarvam = fake_sarvam.start()
-        helper.API = f"http://127.0.0.1:{self.sarvam.server_address[1]}/text-to-speech"
+        helper.API = f"http://127.0.0.1:{self.sarvam.server_address[1]}"
         helper.CONFIG = self.data / "config.json"
         self.open()
 
@@ -50,8 +51,8 @@ class HelperTest(unittest.TestCase):
             with e:
                 return e.code, e.headers, e.read()
 
-    def line(self, text="Hello there.", line=0, **more):
-        return self.ask("/clip", {"video": "abc", "line": line, "text": text}, **more)
+    def line(self, text="Hello there.", line=0, who=None, mood=None, **more):
+        return self.ask("/clip", {"video": "abc", "line": line, "text": text, "who": who, "mood": mood}, **more)
 
     def test_makes_a_clip_once_and_keeps_it(self):
         status, headers, audio = self.line()
@@ -119,6 +120,71 @@ class HelperTest(unittest.TestCase):
         self.sarvam.failures = [(400, "no")]
         self.line("Twelve chars")
         self.assertEqual(self.line("Twelve chars")[0], 200)
+
+    def cast(self, video="abc", wait=True, **more):
+        lines = [{"index": i, "start": i * 3, "end": i * 3 + 2, "text": f"Line {i}."} for i in range(6)]
+        status, _, body = self.ask("/cast", {"video": video, "title": "Episode", "channel": "OPAP", "lines": lines, "original": [], **more})
+        view = json.loads(body)
+        for _ in range(300):
+            if view.get("state") != "working" or not wait:
+                break
+            time.sleep(0.05)
+            view = json.loads(self.ask(f"/cast?video={video}")[2])
+        return view
+
+    def test_casts_a_script_once_and_speaks_in_character(self):
+        view = self.cast()
+        self.assertEqual(view["state"], "done", view)
+        people = {p["name"]: p for p in view["characters"]}
+        self.assertEqual((people["Akane"]["sex"], people["Uyagawa"]["sex"], people["Akane"]["lines"]), ("F", "M", 3))
+        self.assertEqual(view["lines"]["2"], ["1", "angry"])
+        self.assertAlmostEqual(view["rupees"], 0.25)
+        self.assertIn("sophia_en_conversational", {v["id"] for v in view["voices"]})
+        chats, before = len(self.sarvam.chats), len(self.sarvam.calls)
+        self.assertEqual(self.cast()["lines"], view["lines"])
+        self.assertEqual((len(self.sarvam.chats), len(self.sarvam.calls)), (chats, before))
+        self.line(who="1", mood="angry")
+        self.line(who="2")
+        angry, calm = self.sarvam.calls[-2:]
+        self.assertEqual((angry["speaker"], calm["speaker"]), (people["Akane"]["voice"], people["Uyagawa"]["voice"]))
+        self.assertEqual((angry["text"], angry["loudness"]), ("Hello there!", 1.6))
+        self.assertNotIn("loudness", calm)
+
+    def test_corrections_last_and_the_series_keeps_its_voices(self):
+        self.cast()
+        view = json.loads(self.ask("/cast/edit", {"video": "abc", "who": "1", "voice": "sophia_en_conversational"})[2])
+        view = json.loads(self.ask("/cast/edit", {"video": "abc", "who": "1", "line": 3})[2])
+        self.assertEqual(view["lines"]["3"][0], "1")
+        self.assertEqual(self.cast()["lines"]["3"][0], "1")
+        self.assertIn("Akane", self.cast("next") and self.sarvam.chats[-2]["messages"][0]["content"])
+        akane = next(p for p in self.cast("next")["characters"] if p["name"] == "Akane")
+        self.assertEqual(akane["voice"], "sophia_en_conversational")
+        self.assertEqual(self.ask("/cast/edit", {"video": "abc", "who": "9", "line": 3})[0], 400)
+        self.assertEqual(self.ask("/cast/edit", {"video": "abc", "who": "1", "voice": "nobody"})[0], 400)
+
+    def test_a_failed_cast_says_so_and_can_be_tried_again(self):
+        self.sarvam.chat_failures = [(402, "no credits")]
+        view = self.cast()
+        self.assertEqual(view["state"], "failed")
+        self.assertIn("no credits", view["error"])
+        self.assertEqual(self.line(who="1")[0], 200)
+        self.assertEqual(self.cast()["state"], "done")
+
+    def test_drops_chat_settings_a_model_refuses(self):
+        self.sarvam.chat_failures = [(400, "reasoning_effort")]
+        self.assertEqual(self.cast()["state"], "done")
+        self.assertIn("reasoning_effort", self.sarvam.chats[0])
+        self.assertNotIn("reasoning_effort", self.sarvam.chats[1])
+
+    def test_a_model_that_only_thinks_is_swapped(self):
+        self.sarvam.thinking = True
+        self.assertEqual(self.cast()["state"], "done")
+        self.assertEqual(self.sarvam.chats[-1]["model"], "sarvam-105b-conversations")
+
+    def test_no_casting_without_voices_for_the_language(self):
+        helper.CONFIG.write_text(json.dumps({"language_code": "hi-IN"}))
+        self.assertIn("Casting needs English", self.cast()["error"])
+        self.assertEqual(self.sarvam.chats, [])
 
     def test_the_key_never_comes_back(self):
         self.line()

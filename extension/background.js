@@ -11,7 +11,13 @@ function toBase64(bytes) {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return false;
-  const asks = { status: ["/status"], clip: ["/clip", message.body] }[message.type];
+  const asks = {
+    status: ["/status"],
+    clip: ["/clip", message.body],
+    cast: ["/cast", message.body],
+    castState: [`/cast?video=${encodeURIComponent(message.video)}`],
+    castEdit: ["/cast/edit", message.body],
+  }[message.type];
   if (!asks) return false;
   MimicastHelper.call(...asks).then(({ bytes, ...reply }) => {
     respond(bytes ? { ...reply, audio: toBase64(bytes) } : reply);

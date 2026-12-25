@@ -107,7 +107,9 @@
     const message = event.data;
     if (event.source !== window || message?.from !== "mimicast") return;
     if (message.type === "tracks") {
-      tell({ type: "answer", id: message.id, value: tracks(message.video) });
+      const details = attempt(() => player().getPlayerResponse().videoDetails) || {};
+      const list = tracks(message.video);
+      tell({ type: "answer", id: message.id, value: list && { tracks: list, title: details.title || "", channel: details.author || "" } });
     } else if (message.type === "load") {
       turn = turn.then(() => load(message.video, message.track)).catch(() => null)
         .then((value) => tell({ type: "answer", id: message.id, value }));

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mimicast helper: turns caption lines into speech with Sarvam and keeps every clip.
+"""Mimicast helper: casts the script, turns its lines into speech with Sarvam, and keeps every clip.
 
 Python 3.9+, nothing to install. It holds the API key, so the browser never sees it.
 
@@ -10,9 +10,11 @@ Python 3.9+, nothing to install. It holds the API key, so the browser never sees
 Settings live in helper/config.json, made on first run. Edits apply to the next line spoken.
 """
 import argparse
+import array
 import base64
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
@@ -22,18 +24,26 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import wave
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-VERSION = "0.1.0"
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import casting  # noqa: E402
+
+VERSION = "0.2.0"
 DATA = Path(os.environ.get("MIMICAST_DATA") or HERE / "data")
 CONFIG = Path(os.environ.get("MIMICAST_CONFIG") or HERE / "config.json")
 EXAMPLE = HERE / "config.example.json"
-API = os.environ.get("MIMICAST_API_URL", "https://api.sarvam.ai/text-to-speech")
+API = os.environ.get("MIMICAST_API_URL", "https://api.sarvam.ai")
 PORT = 8765  # the extension looks here
 MAX_BODY = 16_384
+MAX_SCRIPT = 2_000_000
+MAX_LINES = 3_000
 MAX_TEXT = 1_000
 # What the extension may change. The key and the token are not on this list.
 EDITABLE = ("model", "speaker", "language_code")
@@ -111,7 +121,16 @@ class Clips:
             chars INTEGER, bytes INTEGER, made_at REAL)""")
         self.db.execute("""CREATE TABLE IF NOT EXISTS uses (
             video TEXT, line INTEGER, clip TEXT, PRIMARY KEY (video, line, clip))""")
+        self.db.execute("CREATE TABLE IF NOT EXISTS reading (at REAL, model TEXT, rupees REAL)")
         self.db.commit()
+
+    def spent_on_reading(self, when):
+        with self.lock:
+            return self.db.execute("SELECT COALESCE(SUM(rupees), 0) FROM reading WHERE at >= ?", (when,)).fetchone()[0]
+
+    def note_reading(self, model, rupees):
+        with self.lock, self.db:
+            self.db.execute("INSERT INTO reading VALUES (?,?,?)", (time.time(), model, rupees))
 
     def read(self, clip):
         path = self.folder / f"{clip}.wav"
@@ -138,11 +157,13 @@ class Clips:
 
 # ---- Sarvam ------------------------------------------------------------------------------
 
-def request_body(text, config):
-    body = {"text": text, "language_code": config["language_code"], "model": config["model"],
-            "speaker": config["speaker"], "speech_sample_rate": config["speech_sample_rate"]}
-    body.update(config.get("extra") or {})
-    return body
+def request_body(text, config, part=None, mood="neutral"):
+    """`part` is who speaks: { speaker, pitch }. Without one, the voice in config.json reads the line."""
+    part = part or {}
+    text, settings = casting.perform(text, mood, config.get("moods") or {}, config.get("extra") or {}, part.get("pitch", 0.0))
+    return {"text": text, "language_code": config["language_code"], "model": config["model"],
+            "speaker": part.get("speaker") or config["speaker"],
+            "speech_sample_rate": config["speech_sample_rate"], **settings}
 
 
 def clip_id(body):
@@ -163,13 +184,13 @@ def explain(code, detail):
     return f"{hint}(HTTP {code}) {detail}"
 
 
-def speak(body, key):
-    request = urllib.request.Request(API, json.dumps(body).encode(), {
+def call(path, body, key):
+    request = urllib.request.Request(API + path, json.dumps(body).encode(), {
         "api-subscription-key": key, "Content-Type": "application/json"})
     for attempt in range(3):
         try:
             with urllib.request.urlopen(request, timeout=90) as reply:
-                audio = base64.b64decode(json.load(reply)["audios"][0])
+                return json.load(reply)
         except urllib.error.HTTPError as e:
             detail = e.read().decode(errors="replace")
             if e.code in (429, 500, 503) and attempt < 2:
@@ -183,11 +204,53 @@ def speak(body, key):
                 reason = ("Python can't check certificates. On a python.org install, run "
                           "'Install Certificates.command' from the Python folder in Applications.")
             raise SpeechError(502, f"Couldn't reach Sarvam. {reason}") from None
-        except (ValueError, KeyError, IndexError, TypeError):
-            raise SpeechError(502, "Sarvam's reply had no audio in it.") from None
-        if audio[:4] != b"RIFF":
-            raise SpeechError(502, "Sarvam's reply wasn't a WAV file.")
-        return audio
+        except ValueError:
+            raise SpeechError(502, "Sarvam's reply wasn't readable.") from None
+
+
+def speak(body, key):
+    try:
+        audio = base64.b64decode(call("/text-to-speech", body, key)["audios"][0])
+    except (ValueError, KeyError, IndexError, TypeError):
+        raise SpeechError(502, "Sarvam's reply had no audio in it.") from None
+    if audio[:4] != b"RIFF":
+        raise SpeechError(502, "Sarvam's reply wasn't a WAV file.")
+    return audio
+
+
+def chat(prompt, max_tokens, config, key, model=None):
+    """One question to the chat model. Returns its answer and what it cost in rupees."""
+    model = model or config["chat_model"]
+    body = {"model": model, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens, "temperature": 0.2}
+    try:
+        reply = call("/v2/chat/completions", {**body, **config["chat_extra"]}, key)
+    except SpeechError as e:
+        if "HTTP 400" not in str(e) and "HTTP 422" not in str(e):
+            raise
+        reply = call("/v2/chat/completions", body, key)  # not every model takes the extra settings
+    try:
+        answer = reply["choices"][0]["message"]["content"]
+        if not answer or not isinstance(answer, str):
+            raise TypeError
+    except (KeyError, IndexError, TypeError):
+        if model == "sarvam-105b":  # it can spend its whole allowance thinking; this version never thinks
+            return chat(prompt, max_tokens, config, key, "sarvam-105b-conversations")
+        raise SpeechError(502, f"{model} sent an empty answer.") from None
+    usage = reply.get("usage") or {}
+    price_in, price_out = config["chat_rupees_per_million"]
+    rupees = ((usage.get("prompt_tokens") or 0) * price_in + (usage.get("completion_tokens") or 0) * price_out) / 1e6
+    return answer, rupees
+
+
+def measure(audio):
+    """The pitch of a WAV clip in hertz, or None."""
+    with wave.open(io.BytesIO(audio)) as clip:
+        if clip.getsampwidth() != 2 or clip.getnchannels() != 1:
+            return None
+        samples = array.array("h", clip.readframes(clip.getnframes()))
+        if sys.byteorder == "big":
+            samples.byteswap()
+        return casting.pitch_of(samples, clip.getframerate())
 
 
 class Studio:
@@ -210,9 +273,10 @@ class Studio:
                                        "Raise daily_character_limit in helper/config.json to go on.")
             self.pending += chars
 
-    def clip(self, text, video, line):
+    def clip(self, text, video, line, part=None, mood="neutral"):
         config = load_config()
-        body = request_body(text, config)
+        body = request_body(text, config, part, mood)
+        text = body["text"]
         name = clip_id(body)
         with self.guard:
             lock = self.busy.setdefault(name, threading.Lock())
@@ -239,10 +303,234 @@ class Studio:
 
     def status(self):
         config = load_config()
+        midnight = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
+        spoken = self.clips.chars_since(midnight) * config["rupees_per_1000_characters"] / 1000
         return {"app": "mimicast-helper", "version": VERSION, "key": bool(self.key),
                 "made": self.made, "reused": self.reused, "chars": self.chars,
-                "rupees": round(self.chars * config["rupees_per_1000_characters"] / 1000, 2),
+                "rupees_today": round(spoken + self.clips.spent_on_reading(midnight), 2),
                 **{name: config[name] for name in EDITABLE}}
+
+
+class Casts:
+    """Who's who, per video, and the voices locked for each series. Plain JSON files in helper/data."""
+
+    def __init__(self, folder, studio):
+        self.videos, self.series_file, self.pitches = folder / "casts", folder / "series.json", folder / "voices.json"
+        self.videos.mkdir(parents=True, exist_ok=True)
+        self.studio = studio
+        self.lock = threading.RLock()
+        self.jobs = {}  # video -> { state, step, error }
+
+    @staticmethod
+    def load(path, default):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return default
+
+    @staticmethod
+    def store(path, value):
+        part = path.with_suffix(".part")
+        part.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
+        part.replace(path)
+
+    def path(self, video):
+        return self.videos / f"{hashlib.sha256(video.encode()).hexdigest()[:12]}.json"
+
+    def saved(self, video):
+        return self.load(self.path(video), None)
+
+    # -- the job --
+
+    def begin(self, body):
+        video, lines, original = body["video"], body["lines"], body["original"]
+        config = load_config()
+        mark = hashlib.sha256(json.dumps([[l["text"] for l in lines], config["language_code"]]).encode()).hexdigest()[:16]
+        with self.lock:
+            if self.jobs.get(video, {}).get("state") == "working":
+                return self.view(video)
+            old = self.saved(video)
+            if not old or old["mark"] != mark or body.get("again"):
+                old = None
+            name = casting.roster_name(config["model"], config["language_code"])
+            if old and all(name in c.get("voices", {}) for c in old["characters"]):
+                self.jobs[video] = {"state": "done"}
+                return self.view(video)
+            self.jobs[video] = {"state": "working", "step": "Starting"}
+        threading.Thread(target=self.run, args=(body, mark, config, old), daemon=True).start()
+        return self.view(video)
+
+    def run(self, body, mark, config, cast):
+        video, spent = body["video"], []
+
+        def step(text):
+            print(f"  cast: {text}", flush=True)
+            with self.lock:
+                self.jobs[video] = {"state": "working", "step": text}
+
+        def ask(prompt, max_tokens):
+            answer, rupees = chat(prompt, max_tokens, config, self.studio.key)
+            spent.append(rupees)
+            self.studio.clips.note_reading(config["chat_model"], rupees)
+            return answer
+
+        try:
+            if not self.studio.key:
+                raise SpeechError(503, "No Sarvam key.")
+            if not casting.roster_name(config["model"], config["language_code"]):
+                raise SpeechError(400, "Casting needs English, or a Bulbul v3 model for other languages.")
+            if not cast:
+                channel, nameless = body["channel"], {c["name"] for c in casting.extras()}
+                known = {name: [c["name"] for c in entry["characters"] if c["name"] not in nameless]
+                         for name, entry in self.load(self.series_file, {}).get(channel, {}).items()}
+                series, people, labels = casting.read_script(
+                    ask, body["lines"], body["original"], body["title"], channel, known, step)
+                cast = {"video": video, "mark": mark, "channel": channel, "series": series or body["title"],
+                        "characters": people, "lines": {str(i): label for i, label in labels.items()},
+                        "fixed": {}, "rupees": round(sum(spent), 3)}
+            step("Choosing the voices")
+            self.listen(config)
+            with self.lock:
+                self.fill_voices(cast, config)
+                self.jobs[video] = {"state": "done"}
+            for c in cast["characters"]:
+                print(f"  cast: {c['name']}, {c['sex'] or 'sex unknown'}: {list(c.get('voices', {}).values())}", flush=True)
+            print(f"  cast: reading the script cost about Rs {sum(spent):.2f}", flush=True)
+        except Exception as e:  # the dub goes on in one voice, so say why and stop
+            print(f"  cast failed: {type(e).__name__}: {e}", flush=True)
+            with self.lock:
+                self.jobs[video] = {"state": "failed", "error": str(e)[:300]}
+
+    # -- voices --
+
+    def voices(self, config):
+        name = casting.roster_name(config["model"], config["language_code"])
+        return casting.roster(name, self.load(self.pitches, {}).get(config["model"], {}))
+
+    def listen(self, config):
+        """Has each voice say one line, once ever, and measures how deep it is."""
+        model = config["model"]
+        everyone = self.load(self.pitches, {})
+        heard = everyone.setdefault(model, {})
+        name = casting.roster_name(model, config["language_code"])
+        ids = casting.V4_ENGLISH if name == "v4-en" else casting.V3[casting.MAN] + casting.V3[casting.WOMAN]
+        # One clip per person is enough: styles of the same name share a voice.
+        firsts = {}
+        for voice in ids:
+            firsts.setdefault(voice.partition("_en_")[0], []).append(voice)
+        todo = [group for group in firsts.values() if not any(v in heard for v in group)]
+
+        def one(group):
+            try:
+                body = {"speaker": group[0]}
+                audio, _ = self.studio.clip(casting.SAMPLE, "voices", 0, body)
+                return group, measure(audio)
+            except (SpeechError, wave.Error, EOFError) as e:
+                print(f"  couldn't listen to {group[0]}: {e}", flush=True)
+                return group, None
+
+        with ThreadPoolExecutor(4) as pool:
+            for group, hertz in pool.map(one, todo):
+                if hertz:
+                    heard.update({voice: hertz for voice in group})
+        if todo:
+            self.store(self.pitches, everyone)
+
+    def fill_voices(self, cast, config):
+        """Gives everyone without a voice for this model one, keeping what the series already has. Saves both files."""
+        name = casting.roster_name(config["model"], config["language_code"])
+        missing = [c for c in cast["characters"] if name not in c.get("voices", {})]
+        shelf = self.load(self.series_file, {})
+        entry = shelf.setdefault(cast["channel"], {}).setdefault(cast["series"], {"characters": []})
+        if missing:
+            kept = {c["name"]: c["voices"][name] for c in entry["characters"] if name in c.get("voices", {})}
+            kept.update({c["name"]: c["voices"][name] for c in cast["characters"] if name in c.get("voices", {})})
+            spoken = {}
+            for who, _ in cast["lines"].values():
+                spoken[who] = spoken.get(who, 0) + 1
+            order = sorted(cast["characters"], key=lambda c: (not c["id"].isdigit(), -spoken.get(c["id"], 0)))
+            chosen = casting.assign([c for c in order if spoken.get(c["id"])] + [c for c in order if not spoken.get(c["id"])],
+                                    self.voices(config), kept)
+            for who in missing:
+                if who["id"] in chosen:
+                    who.setdefault("voices", {})[name] = chosen[who["id"]]
+        known = {c["name"]: c for c in entry["characters"]}
+        for who in cast["characters"]:
+            known.setdefault(who["name"], {"name": who["name"]}).setdefault("voices", {}).update(who.get("voices", {}))
+        entry["characters"] = list(known.values())
+        self.store(self.series_file, shelf)
+        self.store(self.path(cast["video"]), cast)
+
+    # -- what the extension sees --
+
+    def view(self, video):
+        with self.lock:
+            job = self.jobs.get(video) or {"state": "none"}
+            if job["state"] != "done":
+                return job
+            cast, config = self.saved(video), load_config()
+            name = casting.roster_name(config["model"], config["language_code"])
+            lines = {**cast["lines"], **{i: [who, cast["lines"].get(i, [who, "neutral"])[1]] for i, who in cast["fixed"].items()}}
+            count = {}
+            for who, mood in lines.values():
+                if mood != casting.SOUND:
+                    count[who] = count.get(who, 0) + 1
+            people = [{"id": c["id"], "name": c["name"], "sex": c["sex"], "lines": count.get(c["id"], 0),
+                       "voice": c.get("voices", {}).get(name, {}).get("speaker")} for c in cast["characters"]]
+            people.sort(key=lambda p: (not p["id"].isdigit(), -p["lines"]))
+            voices = [{"id": v["id"], "sex": v["sex"]} for v in self.voices(config)]
+            return {"state": "done", "series": cast["series"], "characters": people, "lines": lines, "voices": voices,
+                    "rupees": cast["rupees"]}
+
+    def edit(self, body):
+        """Either { video, who, voice } to recast someone, or { video, line, who } to correct a line."""
+        video, who = body.get("video"), body.get("who")
+        with self.lock:
+            cast = self.saved(video) if isinstance(video, str) else None
+            person = next((c for c in cast["characters"] if c["id"] == who), None) if cast else None
+            if not person:
+                raise SpeechError(400, "I don't know that character.")
+            config = load_config()
+            if "voice" in body:
+                name = casting.roster_name(config["model"], config["language_code"])
+                if body["voice"] not in {v["id"] for v in self.voices(config)}:
+                    raise SpeechError(400, "I don't know that voice.")
+                person.setdefault("voices", {})[name] = {"speaker": body["voice"], "pitch": 0}
+            elif isinstance(body.get("line"), int):
+                cast["fixed"][str(body["line"])] = who
+            else:
+                raise SpeechError(400, "The request wasn't readable.")
+            self.jobs[video] = {"state": "done"}
+            self.fill_voices(cast, config)
+            return self.view(video)
+
+    def part(self, video, who):
+        """The voice settings for a character in a video, or None for the plain voice."""
+        cast, config = self.saved(video), load_config()
+        name = casting.roster_name(config["model"], config["language_code"])
+        for person in cast["characters"] if cast else ():
+            if person["id"] == who:
+                return person.get("voices", {}).get(name)
+        return None
+
+
+def read_script_request(body):
+    """Checks what the extension sent before any of it reaches a paid call."""
+    def cues(name):
+        value = body.get(name)
+        if not isinstance(value, list) or len(value) > MAX_LINES:
+            raise SpeechError(400, "The script wasn't readable.")
+        try:
+            return [{"index": int(c["index"]), "start": float(c["start"]), "end": float(c["end"]), "text": str(c["text"])[:400]}
+                    for c in value]
+        except (KeyError, TypeError, ValueError):
+            raise SpeechError(400, "The script wasn't readable.") from None
+    clean = {"video": str(body.get("video") or "")[:80], "title": str(body.get("title") or "")[:200],
+             "channel": str(body.get("channel") or "")[:100], "lines": cues("lines"), "original": cues("original"),
+             "again": body.get("again") is True}
+    if not clean["video"] or not clean["lines"]:
+        raise SpeechError(400, "There's no script to cast.")
+    return clean
 
 
 # ---- the local server --------------------------------------------------------------------
@@ -284,10 +572,10 @@ class Handler(BaseHTTPRequestHandler):
         if not hmac.compare_digest(given, self.server.token.encode()):
             raise SpeechError(401, "The token doesn't match. Copy it again from the helper's window.")
 
-    def read_json(self):
+    def read_json(self, most=MAX_BODY):
         try:
             size = int(self.headers.get("Content-Length") or 0)
-            if not 0 < size <= MAX_BODY:
+            if not 0 < size <= most:
                 raise ValueError
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
@@ -318,15 +606,23 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         def work():
-            if self.path != "/status":
+            path, _, query = self.path.partition("?")
+            if path == "/status":
+                self.answer(200, self.server.studio.status())
+            elif path == "/cast":
+                self.answer(200, self.server.casts.view(urllib.parse.parse_qs(query).get("video", [""])[0]))
+            else:
                 raise SpeechError(404, "No such page.")
-            self.answer(200, self.server.studio.status())
         self.handle_call(work)
 
     def do_POST(self):
         def work():
-            body = self.read_json()
-            if self.path == "/settings":
+            body = self.read_json(MAX_SCRIPT if self.path == "/cast" else MAX_BODY)
+            if self.path == "/cast":
+                self.answer(200, self.server.casts.begin(read_script_request(body)))
+            elif self.path == "/cast/edit":
+                self.answer(200, self.server.casts.edit(body))
+            elif self.path == "/settings":
                 save_config(body)
                 self.answer(200, self.server.studio.status())
             elif self.path == "/clip":
@@ -342,9 +638,11 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(video, str) or not isinstance(line, int):
             raise SpeechError(400, "The request wasn't readable.")
         began = time.monotonic()
-        audio, saved = self.server.studio.clip(text.strip(), video[:80], line)
+        who, mood = str(body.get("who") or "")[:4], str(body.get("mood") or "neutral")[:20]
+        part = self.server.casts.part(video[:80], who) if who else None
+        audio, saved = self.server.studio.clip(text.strip(), video[:80], line, part, mood)
         took = "saved" if saved else f"{time.monotonic() - began:.1f}s"
-        print(f"  line {line + 1:>4}  {took:>6}  {text[:70]}", flush=True)
+        print(f"  line {line + 1:>4}  {took:>6}  {(part or {}).get('speaker', 'plain voice')}, {mood}: {text[:60]}", flush=True)
         self.answer(200, audio, "audio/wav", [("X-Mimicast-Saved", "1" if saved else "0")])
 
 
@@ -355,6 +653,7 @@ def make_server(port, key, token, data=None):
     server.daemon_threads = True
     server.token = token
     server.studio = Studio(key, Clips(data))
+    server.casts = Casts(data, server.studio)
     return server
 
 

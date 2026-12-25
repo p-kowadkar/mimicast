@@ -16,7 +16,8 @@
   let context = null;          // one AudioContext for the whole visit
 
   function fresh(video) {
-    return { video, state: "idle", lines: [], source: "", language: "", original: null, dubber: null, problem: "", saved: 0, made: 0, transcript: null };
+    return { video, state: "idle", lines: [], source: "", language: "", original: null, hearing: null, title: "", channel: "",
+      cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null };
   }
 
   // ---- messages ----------------------------------------------------------------------------
@@ -53,12 +54,15 @@
 
   async function readCaptions(mine, language) {
     while (inAd() && show === mine) await pause(300); // the player describes the ad until it ends
-    let tracks = null;
-    for (let i = 0; i < 20 && !tracks && show === mine; i++) {
-      tracks = await askPage("tracks", { video: mine.video }, 1000);
-      if (!tracks) await pause(300);
+    let found = null;
+    for (let i = 0; i < 20 && !found && show === mine; i++) {
+      found = await askPage("tracks", { video: mine.video }, 1000);
+      if (!found) await pause(300);
     }
     if (show !== mine) return;
+    const tracks = found?.tracks;
+    mine.title = found?.title || document.title.replace(/ - YouTube$/, "");
+    mine.channel = found?.channel || "";
     const track = choose(tracks || [], language);
     if (tracks && !track) {
       const others = [...new Set(tracks.map((t) => languageName(t.languageCode)))].join(", ");
@@ -72,7 +76,7 @@
       if (lines.length) {
         mine.lines = lines;
         mine.source = `${languageName(track.languageCode)}${track.kind === "asr" ? ", automatic" : ""}`;
-        readOriginal(mine, tracks, track); // not awaited: the dub doesn't need it yet
+        mine.hearing = readOriginal(mine, tracks, track);
         return;
       }
     }
@@ -86,7 +90,7 @@
     throw new Error("YouTube didn't hand over the captions. Reload the page and try again, or load a caption file.");
   }
 
-  // The original-language track sometimes names who is speaking. Kept for the casting step.
+  // The original-language track: it says when the actors talk, often hints at who, and sometimes names them.
   async function readOriginal(mine, tracks, used) {
     const heard = tracks.find((t) => t.kind === "asr")?.languageCode;
     const others = tracks.filter((t) => t.languageCode.split("-")[0] !== used.languageCode.split("-")[0]);
@@ -128,9 +132,52 @@
     return language.startsWith("en") === latin > 0.6 ? lines : [];
   }
 
+  // ---- casting -------------------------------------------------------------------------------
+
+  const cues = (lines) => lines.map(({ index, start, end, raw }) => ({ index, start, end, text: raw }));
+
+  // Has the helper work out who says what and in which mood. If it can't, the dub goes on in one voice.
+  async function castVoices(mine, again) {
+    Object.assign(mine, { step: "Reading the script", castProblem: "" });
+    await Promise.race([mine.hearing, pause(12000)]);
+    let reply = await askHelper({ type: "cast", body: {
+      video: mine.video, title: mine.title, channel: mine.channel, again,
+      lines: cues(mine.lines), original: cues(mine.original?.lines || []),
+    } });
+    for (const start = Date.now(); reply.ok && reply.data.state === "working" && show === mine;) {
+      mine.step = reply.data.step;
+      if (Date.now() - start > 240000) reply = { ok: false, error: "It took too long." };
+      else {
+        await pause(1200);
+        reply = await askHelper({ type: "castState", video: mine.video });
+      }
+    }
+    if (reply.ok && reply.data.state === "done") mine.cast = reply.data;
+    else mine.castProblem = `One voice for now. Casting failed: ${reply.data?.error || reply.error || "no answer"}`;
+    mine.step = "";
+  }
+
+  // The lines as they'll be performed. Noises have no words to say, so the original keeps them.
+  function performed(mine) {
+    return mine.lines.map((line) => {
+      const [who, mood] = mine.cast?.lines[line.index] || [];
+      return { ...line, who, mood, text: mood === "sound" ? "" : line.text };
+    });
+  }
+
+  async function editCast(change, touched) {
+    const mine = show;
+    const reply = await askHelper({ type: "castEdit", body: { video: mine.video, ...change } });
+    if (!reply.ok) { mine.problem = reply.error; return; }
+    mine.cast = reply.data;
+    for (const unit of mine.dubber?.units || []) [unit.who, unit.mood] = mine.cast.lines[unit.index] || [unit.who, unit.mood];
+    mine.dubber?.recast(touched);
+    drawCast();
+  }
+
   // ---- starting and stopping -----------------------------------------------------------------
 
-  async function begin(file) {
+  async function begin(file, again = false) {
     const mine = show;
     if (!mine.video || mine.state === "reading" || mine.state === "on") return;
     // Made inside the click, because browsers only let sound start from one.
@@ -141,20 +188,29 @@
     try {
       const helper = await askHelper({ type: "status" });
       if (!helper.ok) throw new Error(helper.error);
+      if (helper.data.version === "0.1.0") throw new Error("The helper is an older version. Stop it with Ctrl+C and start it again.");
       if (!helper.data.key) throw new Error("The helper has no Sarvam key. Put it in helper/.env and restart the helper.");
       if (file) {
         mine.lines = parse(await file.text());
+        mine.cast = null;
         mine.source = file.name;
         if (!mine.lines.length) throw new Error("That file has no lines I can read. Use .srt, .vtt or YouTube's json3.");
       } else if (!mine.lines.length || (mine.language && mine.language !== helper.data.language_code)) {
         mine.language = helper.data.language_code;
+        mine.cast = null;
         await readCaptions(mine, helper.data.language_code);
       }
+      if (show !== mine) return;
+      if (helper.data.model !== mine.model) mine.cast = null;
+      mine.model = helper.data.model;
+      draw();
+      if (!mine.cast || again) await castVoices(mine, again);
       if (show !== mine) return;
       const video = element();
       if (!video) throw new Error("I can't find the player. Reload the page.");
       mine.dubber = new Dubber({
-        video, context, lines: mine.lines, original: mine.original?.lines, blocked: inAd,
+        video, context, lines: performed(mine), original: mine.original?.lines, blocked: inAd,
+        keep: performed(mine).filter((line) => line.mood === "sound"),
         under: Number(slider.value) / 100,
         getClip: (line) => getClip(mine, line),
         onProblem: (problem) => { mine.problem = problem.message; },
@@ -168,7 +224,7 @@
   }
 
   async function getClip(mine, line) {
-    const reply = await askHelper({ type: "clip", body: { video: mine.video, line: line.index, text: line.text } });
+    const reply = await askHelper({ type: "clip", body: { video: mine.video, line: line.index, text: line.text, who: line.who, mood: line.mood } });
     if (!reply?.ok) throw new Error(reply?.error || "The helper didn't answer.");
     mine[reply.saved ? "saved" : "made"]++;
     mine.problem = "";
@@ -190,7 +246,7 @@
 
   const STYLE = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2100; font: 13px/1.45 system-ui, sans-serif; }
-    .box { width: 268px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; background: #17181c; color: #f3f1ec; box-shadow: 0 6px 24px #0008; }
+    .box { width: 292px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; background: #17181c; color: #f3f1ec; box-shadow: 0 6px 24px #0008; }
     .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     b { font-size: 14px; }
     button, label { font: inherit; border: 0; border-radius: 8px; padding: 6px 12px; cursor: pointer; background: #2b2d34; color: inherit; }
@@ -204,6 +260,14 @@
     .more { display: flex; gap: 8px; margin-top: 10px; }
     .more > * { font-size: 12px; padding: 4px 9px; }
     input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    details { margin-top: 10px; border-top: 1px solid #34363e; padding-top: 8px; }
+    summary { cursor: pointer; }
+    .cast { max-height: 210px; overflow: auto; margin-top: 6px; }
+    .who { display: grid; grid-template-columns: 18px 1fr 124px; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 6px; font-size: 12px; }
+    .who.now { background: #34363e; }
+    .who span:first-child { color: #f0b429; }
+    .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    select { font: inherit; width: 100%; padding: 3px; border-radius: 6px; border: 0; background: #2b2d34; color: inherit; }
     [hidden] { display: none !important; }`;
 
   const host = document.createElement("div");
@@ -219,6 +283,14 @@
   const timing = make("p", box);
   const problem = make("p", box, { className: "problem" });
   problem.setAttribute("role", "status");
+  const cast = make("details", box);
+  const castTitle = make("summary", cast);
+  const castList = make("div", cast, { className: "cast" });
+  const castHint = make("p", cast, { textContent: `Wrong speaker? Press ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} and a number while the line plays.` });
+  const castAgain = make("button", cast, { type: "button", textContent: "Cast again" });
+  castAgain.style.marginTop = "8px";
+  castAgain.addEventListener("click", () => { end(); begin(null, true); });
+  castHint.style.fontSize = "12px";
   const mix = make("label", box, { className: "mix", textContent: "Original under the dub" });
   const slider = make("input", mix, { type: "range", min: 0, max: 60, step: 5 });
   slider.value = localStorage.getItem("mimicast-under") || 0;
@@ -241,6 +313,17 @@
     localStorage.setItem("mimicast-under", slider.value);
     if (show.dubber) show.dubber.set.under = Number(slider.value) / 100;
   });
+  // Option or Alt with a number says who is really speaking. Plain numbers belong to YouTube.
+  window.addEventListener("keydown", (event) => {
+    const digit = event.altKey && !event.ctrlKey && !event.metaKey && event.code.match(/^Digit([1-9])$/)?.[1];
+    const person = digit && show.dubber && show.cast?.characters[digit - 1];
+    const line = person && show.dubber.current();
+    if (!line) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    editCast({ line: line.index, who: person.id }, (unit) => unit.index === line.index);
+  }, true);
+
   copy.addEventListener("click", async () => {
     await navigator.clipboard.writeText(reportText()).catch(() => {});
     copy.textContent = "Copied";
@@ -257,6 +340,7 @@
     host.style.display = show.video ? "" : "none";
     toggle.textContent = { idle: "Dub this", reading: "Reading...", on: "Stop" }[show.state];
     toggle.disabled = show.state === "reading";
+    if (show.state === "reading" && show.step) toggle.textContent = "Casting...";
     const count = show.lines.length;
     write(captions, count
       ? `${count} lines read (${show.source})${show.original ? `, plus ${show.original.lines.length} in ${show.original.language}` : ""}`
@@ -265,8 +349,39 @@
     write(progress, now ? `${now.readyAhead} ready ahead. ${show.made} voiced, ${show.saved} from saved clips` : "");
     write(timing, now?.spoken || now?.missed
       ? `${now.onTime} of ${now.spoken} on time, worst ${now.worst} ms${now.cut ? `, ${now.cut} cut to fit` : ""}${now.missed ? `, ${now.missed} not ready` : ""}` : "");
-    write(problem, show.problem);
+    write(problem, show.problem || show.castProblem);
+    if (show.step) write(progress, `${show.step}. This takes a minute or so the first time, and the original plays until then.`);
+    drawNow();
     copy.hidden = !now;
+  }
+
+  const label = (voice) => voice.replace("_en_", ", ");
+
+  function drawCast() {
+    cast.hidden = !show.cast && !show.castProblem;
+    castTitle.textContent = show.cast ? `Cast: ${show.cast.characters.filter((c) => c.lines).length} voices` : "Cast";
+    castList.replaceChildren();
+    for (const [i, person] of (show.cast?.characters || []).entries()) {
+      const row = make("div", castList, { className: "who" });
+      row.dataset.who = person.id;
+      make("span", row, { textContent: i < 9 ? i + 1 : "" });
+      make("span", row, { textContent: `${person.name} (${person.lines})`, title: `${person.name}, ${person.lines} lines` });
+      const voice = make("select", row, { title: `${person.name}'s voice` });
+      for (const [sex, title] of [["F", "Female"], ["M", "Male"]]) {
+        const group = make("optgroup", voice, { label: title });
+        for (const v of show.cast.voices.filter((x) => x.sex === sex)) make("option", group, { value: v.id, textContent: label(v.id) });
+      }
+      voice.value = person.voice || "";
+      voice.addEventListener("change", () => editCast({ who: person.id, voice: voice.value }, (unit) => unit.who === person.id));
+    }
+  }
+
+  let drawn = null;
+  function drawNow() {
+    if (drawn !== (show.cast || show.castProblem || show)) { drawn = show.cast || show.castProblem || show; drawCast(); }
+    const line = show.dubber?.current();
+    for (const row of castList.children) row.className = row.dataset.who === line?.who ? "who now" : "who";
+    if (show.cast && line) castTitle.textContent = `Now: ${show.cast.characters.find((c) => c.id === line.who)?.name || "?"}, ${line.mood}`;
   }
 
   function reportText() {
@@ -278,8 +393,9 @@
       `Spoken: ${now.spoken}. Within 200 ms: ${now.onTime}. Worst: ${now.worst} ms. Cut to fit: ${now.cut}. Not ready: ${now.missed}.`,
       `Clips: ${show.made} voiced, ${show.saved} saved.`,
       `Browser: ${navigator.userAgent}`,
-      "", "line\tcaption at\tlate by\tnote\ttext",
-      ...now.detail.map((d) => `${d.line}\t${d.at.toFixed(2)}s\t${d.ms === null ? "-" : `${d.ms} ms`}\t${d.note}\t${d.text}`),
+      `Cast: ${show.cast ? show.cast.characters.map((c) => `${c.name} = ${c.voice} (${c.lines})`).join("; ") : show.castProblem || "none"}`,
+      "", "line\tcaption at\tlate by\tnote\twho\tmood\ttext",
+      ...now.detail.map((d) => ({ ...d, who: show.cast?.characters.find((c) => c.id === d.who)?.name })).map((d) => `${d.line}\t${d.at.toFixed(2)}s\t${d.ms === null ? "-" : `${d.ms} ms`}\t${d.note}\t${d.who || ""}\t${d.mood || ""}\t${d.text}`),
     ].join("\n");
   }
 
