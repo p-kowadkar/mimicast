@@ -1,0 +1,10 @@
+{
+  "model": "bulbul:v4-flash",
+  "speaker": "shubh_en_recovery",
+  "language_code": "en-IN",
+  "speech_sample_rate": 24000,
+  "extra": {},
+  "chat_model": "sarvam-105b",
+  "daily_character_limit": 40000,
+  "rupees_per_1000_characters": 2.0
+}

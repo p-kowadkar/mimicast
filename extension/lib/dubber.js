@@ -1,0 +1,288 @@
+// Plays dubbed lines on the video's clock. Knows nothing about YouTube or the helper.
+//
+//   video    an HTMLVideoElement (or anything shaped like one)
+//   context  an AudioContext
+//   getClip  async (line) => ({ samples, rate })  mono sound for one line, or throws
+//   blocked  () => true while something else is on screen, like an ad
+(function (root) {
+  "use strict";
+  const Sound = typeof module !== "undefined" ? require("./audio.js") : root.MimicastAudio;
+
+  const DEFAULTS = {
+    ahead: 60,        // seconds of video to keep voiced in advance
+    parallel: 4,      // clips asked for at once
+    lead: 1.5,        // seconds before a line that its sound is booked with the audio clock
+    grace: 0.2,       // a clip that arrives this late can still start; later than that, keep the original
+    duck: 0.15,       // the original's volume under a line
+    fastest: 1.25,    // the most a line is sped up to fit
+    gap: 0.04,        // silence kept before the next line
+    retries: 2,
+  };
+
+  // Captions that share a start time are spoken as one, because they can't both start on time.
+  function group(lines) {
+    const units = [];
+    for (const line of lines) {
+      if (!line.text) continue;
+      const last = units[units.length - 1];
+      if (last && line.start - last.start < 0.15) {
+        last.text += ` ${line.text}`;
+        last.end = Math.max(last.end, line.end);
+      } else {
+        units.push({ index: line.index, start: line.start, end: line.end, text: line.text });
+      }
+    }
+    units.forEach((unit, i) => { unit.room = (units[i + 1]?.start ?? Infinity) - unit.start; });
+    return units;
+  }
+
+  class Dubber {
+    constructor({ video, context, lines, getClip, blocked = () => false, onProblem = () => {}, ...settings }) {
+      Object.assign(this, { video, context, getClip, blocked, onProblem }, { set: { ...DEFAULTS, ...settings } });
+      this.units = group(lines);
+      this.clips = new Map();    // unit position -> { state, samples, rate, tries, after }
+      this.booked = new Map();   // unit position -> { node, gain, at, until, checked }
+      this.next = 0;
+      this.joining = true;       // true right after a start, pause or jump
+      this.running = false;
+      this.loading = 0;
+      this.started = new Map();  // unit position -> how late it began, in milliseconds
+      this.cut = new Set();
+      this.missed = new Set();
+      this.volume = null;        // the viewer's own volume while ducked, otherwise null
+      this.restart = this.restart.bind(this);
+      this.heardVolume = this.heardVolume.bind(this);
+    }
+
+    start() {
+      if (this.running) return;
+      this.running = true;
+      for (const name of ["seeking", "seeked", "pause", "play", "ratechange", "emptied"]) this.video.addEventListener(name, this.restart);
+      this.video.addEventListener("volumechange", this.heardVolume);
+      this.tick();
+    }
+
+    stop() {
+      this.running = false;
+      this.clear();
+      this.release();
+      for (const name of ["seeking", "seeked", "pause", "play", "ratechange", "emptied"]) this.video.removeEventListener(name, this.restart);
+      this.video.removeEventListener("volumechange", this.heardVolume);
+    }
+
+    restart() {
+      this.clear();
+      this.joining = true;
+    }
+
+    clear() {
+      for (const { node } of this.booked.values()) {
+        try { node.stop(); } catch { /* already over */ }
+        node.disconnect();
+      }
+      this.booked.clear();
+    }
+
+    // Call this about 20 times a second. Once a second still works, because sound is booked ahead.
+    tick() {
+      if (!this.running) return;
+      if (this.blocked()) {
+        if (!this.joining) this.restart();
+        this.release();
+        return;
+      }
+      this.fill();
+      const { video, context } = this;
+      if (video.paused || video.seeking || video.ended || video.readyState < 3 || context.state !== "running") {
+        if (this.booked.size) this.restart();
+        this.release();
+        return;
+      }
+      this.check();
+      this.book();
+      this.duck();
+    }
+
+    delay() {
+      return this.context.outputLatency || this.context.baseLatency || 0;
+    }
+
+    fill() {
+      const now = this.video.currentTime;
+      const clock = Date.now();
+      // Lines well behind are dropped from memory. The helper still has them on disk.
+      for (const [i, clip] of this.clips) {
+        if (clip.state === "ready" && !this.booked.has(i) && (this.units[i].start < now - 120 || this.units[i].start > now + this.set.ahead * 3)) this.clips.delete(i);
+      }
+      for (let i = this.firstFrom(now); i < this.units.length && this.loading < this.set.parallel; i++) {
+        if (this.units[i].start > now + this.set.ahead) break;
+        const clip = this.clips.get(i);
+        if (clip && (clip.state !== "failed" || clip.tries > this.set.retries || clock < clip.after)) continue;
+        this.fetch(i, clip?.tries || 0);
+      }
+    }
+
+    async fetch(i, tries) {
+      this.loading++;
+      this.clips.set(i, { state: "loading", tries });
+      try {
+        const { samples, rate } = await this.getClip(this.units[i]);
+        const clean = Sound.trim(samples, rate);
+        if (!clean.length) throw new Error("A clip came back silent.");
+        this.clips.set(i, { state: "ready", samples: clean, rate });
+      } catch (problem) {
+        this.clips.set(i, { state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
+        if (this.running) this.onProblem(problem, this.units[i]);
+      } finally {
+        this.loading--;
+      }
+    }
+
+    // The first line that still has something to say at this moment. Speech can outlast its caption.
+    firstFrom(now) {
+      const over = (u, i) => (this.clips.get(i)?.state === "ready" ? u.start + this.plan(i).lasts : u.end);
+      const at = this.units.findIndex((u, i) => u.start >= now || (u.start + u.room > now && over(u, i) > now));
+      return at < 0 ? this.units.length : at;
+    }
+
+    // Seconds of video a ready clip takes up, and how it's squeezed into its slot.
+    plan(i) {
+      const clip = this.clips.get(i);
+      const length = clip.samples.length / clip.rate;
+      const { speed, cut } = Sound.fit(length, this.units[i].room - this.set.gap, this.set.fastest);
+      return { speed, cut, lasts: length / speed - cut };
+    }
+
+    book() {
+      const { video, set } = this;
+      const now = video.currentTime;
+      const rate = video.playbackRate;
+      if (this.joining) {
+        this.joining = false;
+        this.next = this.firstFrom(now);
+        const unit = this.units[this.next];
+        // Landed inside a line: pick it up where the video is, or leave that line to the original.
+        if (unit && unit.start < now - 0.05) {
+          const ready = this.clips.get(this.next)?.state === "ready";
+          const into = now - unit.start;
+          if (ready && this.plan(this.next).lasts - into > 0.3) this.play(this.next, 0, into, rate);
+          this.next++;
+        }
+      }
+      while (this.next < this.units.length) {
+        const wait = (this.units[this.next].start - video.currentTime) / rate;
+        if (wait > set.lead) break;
+        const clip = this.clips.get(this.next);
+        if (clip?.state === "ready" && wait > -set.grace) this.play(this.next, Math.max(0, wait), 0, rate);
+        else if (wait > -set.grace) break; // still coming
+        else this.missed.add(this.next);
+        this.next++;
+      }
+    }
+
+    play(i, wait, into, rate) {
+      const { context } = this;
+      const clip = this.clips.get(i);
+      const { speed, cut, lasts } = this.plan(i);
+      const total = speed * rate;
+      if (clip.shapedFor !== total) {
+        const shaped = Sound.stretch(clip.samples, clip.rate, total);
+        clip.buffer = context.createBuffer(1, shaped.length, clip.rate);
+        clip.buffer.copyToChannel(shaped, 0);
+        clip.shapedFor = total;
+      }
+      const node = context.createBufferSource();
+      const gain = context.createGain();
+      node.buffer = clip.buffer;
+      node.connect(gain);
+      gain.connect(context.destination);
+      const heard = context.currentTime + wait;                       // when it should reach the ear
+      const at = Math.max(context.currentTime, heard - this.delay());
+      const until = heard + (lasts - into) / rate;
+      node.start(at, into / rate);
+      if (cut > 0.02) {
+        const end = until - this.delay();
+        gain.gain.setValueAtTime(1, Math.max(at, end - 0.04));
+        gain.gain.linearRampToValueAtTime(0, Math.max(at + 0.01, end));
+        node.stop(Math.max(at + 0.01, end));
+        this.cut.add(i);
+      }
+      this.booked.set(i, { node, gain, heard: at + this.delay(), until, into, checked: into > 0 });
+    }
+
+    // Measures each line as it starts, and rebooks everything if the video and the sound drift apart.
+    check() {
+      const now = this.context.currentTime;
+      const time = this.video.currentTime;
+      const rate = this.video.playbackRate;
+      for (const [i, sound] of this.booked) {
+        const off = time + (sound.heard - now) * rate - (this.units[i].start + sound.into);
+        if (now < sound.heard) {
+          if (Math.abs(off) > 0.08) return this.restart();
+          continue;
+        }
+        if (!sound.checked) {
+          sound.checked = true;
+          this.started.set(i, Math.round(off * 1000));
+        } else if (Math.abs(off) > 0.35 && now < sound.until) {
+          return this.restart();
+        }
+        if (now > sound.until + 0.1) this.booked.delete(i);
+      }
+    }
+
+    duck() {
+      const now = this.context.currentTime;
+      const sounds = [...this.booked.values()];
+      const speaking = sounds.some((s) => now > s.heard - 0.12 && now < s.until);
+      // Stay down through short gaps, so the music doesn't pump up and down between lines.
+      const soon = this.volume !== null && sounds.some((s) => s.heard > now && s.heard - now < 0.7);
+      if (!speaking && !soon && this.volume === null) return;
+      if (this.volume === null) this.volume = this.video.volume;
+      const goal = speaking || soon ? this.volume * this.set.duck : this.volume;
+      const step = this.volume * 0.45;
+      const level = this.video.volume;
+      this.setVolume(Math.abs(goal - level) <= step ? goal : level + Math.sign(goal - level) * step);
+      if (goal === this.volume && Math.abs(this.ours - goal) < 0.001) this.volume = null;
+    }
+
+    setVolume(level) {
+      this.ours = Math.min(1, Math.max(0, level));
+      this.video.volume = this.ours;
+    }
+
+    release() {
+      if (this.volume === null) return;
+      this.setVolume(this.volume);
+      this.volume = null;
+    }
+
+    // The viewer moved the slider while a line was playing: that's their new normal.
+    heardVolume() {
+      if (this.volume !== null && Math.abs(this.video.volume - this.ours) > 0.005) {
+        this.volume = this.video.volume;
+        this.ours = this.video.volume;
+      }
+    }
+
+    report() {
+      const now = this.video.currentTime;
+      const late = [...this.started.values()].map(Math.abs);
+      let ready = 0;
+      for (let i = this.firstFrom(now); i < this.units.length && this.clips.get(i)?.state === "ready"; i++) ready++;
+      return {
+        lines: this.units.length, spoken: this.started.size,
+        onTime: late.filter((ms) => ms <= 200).length, worst: late.length ? Math.max(...late) : 0,
+        cut: this.cut.size, missed: this.missed.size, readyAhead: ready,
+        detail: this.units.map((u, i) => ({
+          line: u.index + 1, at: u.start, text: u.text, ms: this.started.get(i) ?? null,
+          note: this.missed.has(i) ? "clip not ready in time" : this.cut.has(i) ? "end cut to fit" : "",
+        })).filter((row, i) => row.ms !== null || this.missed.has(i)),
+      };
+    }
+  }
+
+  const api = { Dubber, group, DEFAULTS };
+  if (typeof module !== "undefined") module.exports = api;
+  else root.MimicastDubber = api;
+})(globalThis);

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Mimicast settings</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { width: 300px; margin: 0; padding: 14px 16px 16px; font: 13px/1.45 system-ui, sans-serif; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  label { display: block; margin: 10px 0 0; }
+  input { display: block; width: 100%; box-sizing: border-box; margin-top: 3px; padding: 6px 8px; font: inherit; }
+  button { margin-top: 12px; padding: 7px 14px; font: inherit; cursor: pointer; }
+  #status { margin: 12px 0 0; overflow-wrap: anywhere; }
+  .bad { color: light-dark(#b3261e, #ff9f8a); }
+  fieldset { border: 0; border-top: 1px solid color-mix(in srgb, currentColor 25%, transparent); margin: 14px 0 0; padding: 4px 0 0; }
+</style>
+<h1>Mimicast</h1>
+<form id="connect">
+  <label>Token from the helper's window <input id="token" type="password" autocomplete="off" spellcheck="false" required></label>
+  <button>Connect</button>
+</form>
+<form id="voice">
+  <fieldset id="fields" disabled>
+    <label>Sarvam model <input id="model" spellcheck="false" required></label>
+    <label>Voice <input id="speaker" spellcheck="false" required></label>
+    <label>Dub language <input id="language_code" spellcheck="false" required></label>
+    <button>Save voice</button>
+  </fieldset>
+</form>
+<p id="status" role="status"></p>
+<script src="lib/helper.js"></script>
+<script src="popup.js"></script>
+</html>

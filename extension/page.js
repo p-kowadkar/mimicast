@@ -1,0 +1,116 @@
+// Runs inside YouTube's page, before YouTube's own scripts.
+//
+// Asking YouTube for a caption track directly returns an empty reply, so this never does. It keeps a
+// copy of the reply YouTube's own player gets, and can ask the player to switch tracks to trigger one.
+// It can't use any chrome.* feature, so it hands the text to content.js with postMessage.
+(function () {
+  "use strict";
+  if (window.__mimicast) return;
+  window.__mimicast = true;
+
+  const kept = new Map(); // "video|language|kind" -> the reply, exactly as it came
+  const CAPTIONS = /\/api\/timedtext\b/;
+  const TRANSCRIPT = /\/youtubei\/v1\/(get_transcript|get_panel)\b/;
+
+  const tell = (message) => window.postMessage({ from: "mimicast-page", ...message }, location.origin);
+  const currentVideo = () => new URLSearchParams(location.search).get("v") || "";
+
+  function keep(address, text) {
+    if (!text) return;
+    const url = new URL(address, location.href);
+    if (TRANSCRIPT.test(url.pathname)) {
+      if (text.includes("transcriptSegment")) tell({ type: "transcript", video: currentVideo(), text });
+      return;
+    }
+    const get = (name) => url.searchParams.get(name) || "";
+    if (get("tlang")) return; // machine-translated by YouTube, not the real track
+    const track = { video: get("v"), languageCode: get("lang"), kind: get("kind") };
+    kept.set(`${track.video}|${track.languageCode}|${track.kind}`, { ...track, text });
+    tell({ type: "captions", ...track, text });
+  }
+
+  const wanted = (address) => CAPTIONS.test(address) || TRANSCRIPT.test(address);
+
+  const realFetch = window.fetch;
+  window.fetch = function (input) {
+    const reply = realFetch.apply(this, arguments);
+    try {
+      const address = typeof input === "string" ? input : input?.url || String(input);
+      if (wanted(address)) reply.then((r) => r.clone().text()).then((text) => keep(address, text)).catch(() => {});
+    } catch { /* never get in YouTube's way */ }
+    return reply;
+  };
+
+  const realOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, address) {
+    try {
+      if (wanted(String(address))) {
+        this.addEventListener("load", () => {
+          try {
+            const type = this.responseType;
+            const text = !type || type === "text" ? this.responseText
+              : type === "json" ? JSON.stringify(this.response)
+              : type === "arraybuffer" ? new TextDecoder().decode(this.response) : "";
+            keep(String(address), text);
+          } catch { /* never get in YouTube's way */ }
+        });
+      }
+    } catch { /* never get in YouTube's way */ }
+    return realOpen.apply(this, arguments);
+  };
+
+  const player = () => document.getElementById("movie_player");
+  const attempt = (work) => { try { return work(); } catch { return undefined; } };
+  const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+
+  function tracks(video) {
+    const reply = attempt(() => player().getPlayerResponse());
+    if (!reply || reply.videoDetails?.videoId !== video) return null;
+    const list = reply.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+    return list.map((t) => ({
+      languageCode: t.languageCode, kind: t.kind || "",
+      name: t.name?.simpleText || t.name?.runs?.map((r) => r.text).join("") || t.languageCode,
+    }));
+  }
+
+  // Gets one track by having the player load it, then puts the viewer's caption setting back.
+  let turn = Promise.resolve();
+  async function load(video, track) {
+    const name = `${video}|${track.languageCode}|${track.kind}`;
+    const has = () => kept.get(name);
+    const set = (value) => attempt(() => player().setOption("captions", "track", value));
+    if (has()) return has();
+
+    const before = attempt(() => player().getOption("captions", "track"));
+    const target = { languageCode: track.languageCode, ...(track.kind && { kind: track.kind }) };
+    const other = (tracks(video) || []).find((t) => t.languageCode !== track.languageCode);
+    const tries = [
+      () => { attempt(() => player().loadModule("captions")); set(target); },
+      () => { set({}); set(target); },
+      () => { set(other ? { languageCode: other.languageCode, ...(other.kind && { kind: other.kind }) } : {}); },
+      () => { set(target); },
+      () => { attempt(() => player().unloadModule("captions")); attempt(() => player().loadModule("captions")); },
+      () => { set(target); },
+    ];
+    for (const step of tries) {
+      while (player()?.classList.contains("ad-showing") && currentVideo() === video) await pause(500);
+      if (currentVideo() !== video) return null;
+      step();
+      for (let i = 0; i < 15 && !has(); i++) await pause(100);
+      if (has()) break;
+    }
+    set(before?.languageCode ? before : {});
+    return has() || null;
+  }
+
+  window.addEventListener("message", (event) => {
+    const message = event.data;
+    if (event.source !== window || message?.from !== "mimicast") return;
+    if (message.type === "tracks") {
+      tell({ type: "answer", id: message.id, value: tracks(message.video) });
+    } else if (message.type === "load") {
+      turn = turn.then(() => load(message.video, message.track)).catch(() => null)
+        .then((value) => tell({ type: "answer", id: message.id, value }));
+    }
+  });
+})();
