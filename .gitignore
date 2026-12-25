@@ -1,0 +1,17 @@
+# Secrets and private config
+.env
+.env.*
+private_voices.json
+
+# Agent notes live in a separate private repo
+AGENT_MEMORY.md
+
+# Generated audio
+audition_clips/
+*.wav
+
+# Local clutter
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
