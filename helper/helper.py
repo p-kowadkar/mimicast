@@ -405,14 +405,13 @@ class Casts:
 
     def voices(self, config):
         name = casting.roster_name(config["model"], config["language_code"])
-        return casting.roster(name, self.load(self.pitches, {}).get(config["model"], {}))
+        return casting.roster(name, self.load(self.pitches, {}).get(name, {}))
 
     def listen(self, config):
         """Has each voice say one line, once ever, and measures how deep it is."""
-        model = config["model"]
+        name = casting.roster_name(config["model"], config["language_code"])
         everyone = self.load(self.pitches, {})
-        heard = everyone.setdefault(model, {})
-        name = casting.roster_name(model, config["language_code"])
+        heard = everyone.setdefault(name, {})
         ids = casting.V4_ENGLISH if name == "v4-en" else casting.V3[casting.MAN] + casting.V3[casting.WOMAN]
         # One clip per person is enough: styles of the same name share a voice.
         firsts = {}
