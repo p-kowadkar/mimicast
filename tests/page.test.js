@@ -176,6 +176,21 @@ test("a Korean show loads the same way", async (t) => {
   await until(() => page.text().includes("plus 90 in Korean"), 6000, "both tracks");
 });
 
+test("waits for an ad to finish before looking for captions", async (t) => {
+  const page = youtube();
+  t.after(() => page.close());
+  const player = page.window.document.getElementById("movie_player");
+  player.classList.add("ad-showing");
+  page.state.shown = "advert";
+  page.press();
+  await wait(1500);
+  assert.match(page.text(), /An ad has to finish first/);
+  assert.equal(page.state.requests.length, 0);
+  page.state.shown = "kosys";
+  player.classList.remove("ad-showing");
+  await until(() => page.text().includes("211 lines read"), 5000, "captions after the ad");
+});
+
 test("moving to another video starts clean", async (t) => {
   const page = youtube();
   t.after(() => page.close());

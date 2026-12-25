@@ -52,6 +52,7 @@
   // ---- captions ----------------------------------------------------------------------------
 
   async function readCaptions(mine, language) {
+    while (inAd() && show === mine) await pause(300); // the player describes the ad until it ends
     let tracks = null;
     for (let i = 0; i < 20 && !tracks && show === mine; i++) {
       tracks = await askPage("tracks", { video: mine.video }, 1000);
