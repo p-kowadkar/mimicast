@@ -94,7 +94,9 @@
     if (!track) return;
     const reply = await askPage("load", { video: mine.video, track }, 60000);
     const lines = parse(reply?.text);
-    if (lines.length) mine.original = { language: languageName(track.languageCode), lines };
+    if (!lines.length) return;
+    mine.original = { language: languageName(track.languageCode), lines };
+    if (mine.dubber) mine.dubber.original = lines;
   }
 
   // Fallback: open YouTube's own transcript and copy it, from its data if possible, otherwise off the page.
@@ -152,7 +154,8 @@
       const video = element();
       if (!video) throw new Error("I can't find the player. Reload the page.");
       mine.dubber = new Dubber({
-        video, context, lines: mine.lines, blocked: inAd,
+        video, context, lines: mine.lines, original: mine.original?.lines, blocked: inAd,
+        under: Number(slider.value) / 100,
         getClip: (line) => getClip(mine, line),
         onProblem: (problem) => { mine.problem = problem.message; },
       });
@@ -196,9 +199,11 @@
     button:focus-visible, label:focus-within { outline: 2px solid #f3f1ec; outline-offset: 2px; }
     p { margin: 8px 0 0; color: #c9c6be; overflow-wrap: anywhere; }
     p.problem { color: #ff9f8a; }
+    .mix { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 0; background: none; font-size: 12px; cursor: default; color: #c9c6be; }
+    .mix input { flex: 1; min-width: 0; accent-color: #f0b429; }
     .more { display: flex; gap: 8px; margin-top: 10px; }
     .more > * { font-size: 12px; padding: 4px 9px; }
-    input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+    input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
     [hidden] { display: none !important; }`;
 
   const host = document.createElement("div");
@@ -214,6 +219,9 @@
   const timing = make("p", box);
   const problem = make("p", box, { className: "problem" });
   problem.setAttribute("role", "status");
+  const mix = make("label", box, { className: "mix", textContent: "Original under the dub" });
+  const slider = make("input", mix, { type: "range", min: 0, max: 60, step: 5 });
+  slider.value = localStorage.getItem("mimicast-under") || 0;
   const more = make("div", box, { className: "more" });
   const pick = make("label", more, { textContent: "Caption file" });
   const file = make("input", pick, { type: "file", accept: ".srt,.vtt,.json,.json3,.xml,.ttml" });
@@ -228,6 +236,10 @@
     if (!chosen) return;
     if (show.state === "on") end();
     begin(chosen);
+  });
+  slider.addEventListener("input", () => {
+    localStorage.setItem("mimicast-under", slider.value);
+    if (show.dubber) show.dubber.set.under = Number(slider.value) / 100;
   });
   copy.addEventListener("click", async () => {
     await navigator.clipboard.writeText(reportText()).catch(() => {});

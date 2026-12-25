@@ -87,18 +87,40 @@ test("reads about a minute ahead and no further", async () => {
   assert.ok(s.asks.length >= 20 && s.asks.length <= 23, `${s.asks.length}`);
 });
 
-test("lowers the original under a line and brings it back", async () => {
-  const s = stage({ lines: [[2], [3.4], [10]] });
+test("silences the original under a line, joins short gaps, and brings it back", async () => {
+  const s = stage({ lines: [[2], [3.9], [10]] });
   s.dubber.start();
   await s.run(1.5);
   assert.equal(s.video.volume, 0.8);
   await s.run(1);
-  assert.ok(Math.abs(s.video.volume - 0.12) < 0.001);
-  await s.run(0.75); // the short gap before the second line
-  assert.ok(Math.abs(s.video.volume - 0.12) < 0.001);
+  assert.equal(s.video.volume, 0);
+  await s.run(0.9); // the gap before the second line
+  assert.equal(s.video.volume, 0);
   await s.run(3);
   assert.equal(s.video.volume, 0.8);
   assert.equal(s.dubber.volume, null);
+});
+
+test("stays quiet for as long as the original is speaking, even after a short dub", async () => {
+  const lines = [[5], [30]];
+  const heard = async (extra) => {
+    const s = stage({ lines, ...extra });
+    s.dubber.start();
+    const quiet = [];
+    for (let i = 0; i < 160; i++) { await s.run(0.1); if (s.video.volume === 0) quiet.push(s.video.currentTime); }
+    return [quiet[0], quiet.at(-1)];
+  };
+  const [from, to] = await heard({ original: [{ start: 4.7, end: 6 }, { start: 6.1, end: 9 }, { start: 14, end: 15 }] });
+  assert.ok(from < 4.8 && to > 8.9 && to < 9.3, `${from} to ${to}`);
+  const [, plain] = await heard({ seconds: 0.5 });
+  assert.ok(plain > 5.8 && plain < 6.4, `${plain}`);
+});
+
+test("leaves some of the original in when asked", async () => {
+  const s = stage({ lines: [[2]], under: 0.25 });
+  s.dubber.start();
+  await s.run(2.5);
+  assert.ok(Math.abs(s.video.volume - 0.2) < 0.001);
 });
 
 test("keeps a volume the viewer picks during a line", async () => {
@@ -107,7 +129,7 @@ test("keeps a volume the viewer picks during a line", async () => {
   await s.run(2.5);
   s.video.volume = 0.5;
   await s.run(0.3);
-  assert.ok(Math.abs(s.video.volume - 0.075) < 0.001);
+  assert.equal(s.video.volume, 0);
   await s.run(3);
   assert.equal(s.video.volume, 0.5);
 });

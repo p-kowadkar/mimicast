@@ -48,7 +48,7 @@ The first command makes one very short paid call. The second prints a token and 
 1. Open [Kosys! #3.4](https://www.youtube.com/watch?v=YHvzxVRL3E8). If YouTube was already open, reload the page.
 2. Press play, then **Dub this** in the panel at the bottom right.
 
-You should see "211 lines read (English)", then a count of lines ready ahead. The original drops to 15% under each spoken line and comes back in the gaps. The panel shows how many lines started within 200 ms of their caption, and **Copy report** gives the figure for every line.
+You should see "211 lines read (English)", then a count of lines ready ahead. The original goes silent under each spoken line and comes back in the longer gaps. The slider in the panel leaves some of it in if you'd rather. The panel shows how many lines started within 200 ms of their caption, and **Copy report** gives the figure for every line.
 
 ## Change the voice
 

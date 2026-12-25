@@ -13,7 +13,8 @@
     parallel: 4,      // clips asked for at once
     lead: 1.5,        // seconds before a line that its sound is booked with the audio clock
     grace: 0.2,       // a clip that arrives this late can still start; later than that, keep the original
-    duck: 0.15,       // the original's volume under a line
+    under: 0,         // how much of the original is left under a line, 0 to 1
+    join: 1.2,        // gaps shorter than this stay quiet
     fastest: 1.25,    // the most a line is sped up to fit
     gap: 0.04,        // silence kept before the next line
     retries: 2,
@@ -37,11 +38,12 @@
   }
 
   class Dubber {
-    constructor({ video, context, lines, getClip, blocked = () => false, onProblem = () => {}, ...settings }) {
-      Object.assign(this, { video, context, getClip, blocked, onProblem }, { set: { ...DEFAULTS, ...settings } });
+    constructor({ video, context, lines, original = [], getClip, blocked = () => false, onProblem = () => {}, ...settings }) {
+      Object.assign(this, { video, context, original, getClip, blocked, onProblem }, { set: { ...DEFAULTS, ...settings } });
       this.units = group(lines);
       this.clips = new Map();    // unit position -> { state, samples, rate, tries, after }
       this.booked = new Map();   // unit position -> { node, gain, at, until, checked }
+      this.quiet = new Map();    // unit position -> { from, to } in video time
       this.next = 0;
       this.joining = true;       // true right after a start, pause or jump
       this.running = false;
@@ -81,6 +83,7 @@
         node.disconnect();
       }
       this.booked.clear();
+      this.quiet.clear();
     }
 
     // Call this about 20 times a second. Once a second still works, because sound is booked ahead.
@@ -207,6 +210,7 @@
         node.stop(Math.max(at + 0.01, end));
         this.cut.add(i);
       }
+      this.quiet.set(i, this.quietFor(i, lasts));
       this.booked.set(i, { node, gain, heard: at + this.delay(), until, into, checked: into > 0 });
     }
 
@@ -231,19 +235,32 @@
       }
     }
 
+    // When the original should be quiet for a line, in video time. The dub is often shorter than the
+    // original speech, so this follows the original's own captions when there are any.
+    quietFor(i, lasts) {
+      const unit = this.units[i];
+      const next = unit.start + unit.room;
+      let from = unit.start;
+      let to = unit.start + lasts;
+      const under = this.original.filter((o) => o.start > unit.start - 0.6 && o.start < next - 0.3 && o.start < unit.end + 0.5);
+      for (const line of under) { from = Math.min(from, line.start); to = Math.max(to, line.end); }
+      if (!under.length) to = Math.max(to, Math.min(unit.end, to + 3));
+      return { from: from - 0.15, to: Math.min(to + 0.1, Math.max(next, unit.start + lasts)) };
+    }
+
     duck() {
-      const now = this.context.currentTime;
-      const sounds = [...this.booked.values()];
-      const speaking = sounds.some((s) => now > s.heard - 0.12 && now < s.until);
-      // Stay down through short gaps, so the music doesn't pump up and down between lines.
-      const soon = this.volume !== null && sounds.some((s) => s.heard > now && s.heard - now < 0.7);
-      if (!speaking && !soon && this.volume === null) return;
-      if (this.volume === null) this.volume = this.video.volume;
-      const goal = speaking || soon ? this.volume * this.set.duck : this.volume;
+      const time = this.video.currentTime;
+      for (const [i, window] of this.quiet) if (time > window.to + 5) this.quiet.delete(i);
+      const windows = [...this.quiet.values()];
+      const now = windows.some((w) => time >= w.from && time < w.to);
+      // Stay down through short gaps, so the sound doesn't pump up and down between lines.
+      const soon = this.volume !== null && windows.some((w) => w.from > time && w.from - time < this.set.join);
+      if (!now && !soon && this.volume === null) return;
+      if (this.volume === null) { this.volume = this.video.volume; this.ours = this.volume; }
+      const goal = now || soon ? this.volume * this.set.under : this.volume;
       const step = this.volume * 0.45;
-      const level = this.video.volume;
-      this.setVolume(Math.abs(goal - level) <= step ? goal : level + Math.sign(goal - level) * step);
-      if (goal === this.volume && Math.abs(this.ours - goal) < 0.001) this.volume = null;
+      this.setVolume(Math.abs(goal - this.ours) <= step ? goal : this.ours + Math.sign(goal - this.ours) * step);
+      if (!now && !soon && Math.abs(this.ours - goal) < 0.001) this.volume = null;
     }
 
     setVolume(level) {

@@ -131,7 +131,7 @@ function youtube({ video = "kosys", languages = ["ja", "en"], captionsOn = false
     press: () => panel.querySelector("button.main").click(),
     play: () => { from = performance.now(); element.dispatchEvent(new window.Event("play")); },
     choose: (name, text) => {
-      const input = panel.querySelector("input");
+      const input = panel.querySelector("input[type=file]");
       Object.defineProperty(input, "files", { value: [{ name, text: async () => text }], configurable: true });
       input.dispatchEvent(new window.Event("change"));
     },
@@ -154,7 +154,7 @@ test("dubs a page: every line in hand first, each on time, the original lowered,
   assert.ok(page.sounds.length >= 5, `${page.sounds.length} sounds`);
   page.sounds.forEach((at, i) => assert.ok(Math.abs(at - (1.5 + i * 2)) < 0.1, `line ${i + 1} at ${at}`));
   assert.match(page.text(), /(\d+) of \1 on time/);
-  assert.ok(Math.min(...page.levels) < 0.16);
+  assert.equal(Math.min(...page.levels), 0);
   assert.ok(!/Sarvam|helper/i.test(page.text()), page.text());
 });
 
