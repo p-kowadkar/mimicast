@@ -50,13 +50,21 @@ The first command makes one very short paid call. The second prints a token and 
 
 You should see "211 lines read (English)", then the casting steps. The first time takes a minute or so, because it reads the whole script and listens to each voice once. The original plays until it's done, so you can pause and wait. After that the cast is saved.
 
-The original goes silent under each spoken line and comes back in the longer gaps. The slider in the panel leaves some of it in if you'd rather. The panel shows how many lines started within 200 ms of their caption, and **Copy report** gives the figure for every line.
+The original goes silent under each spoken line and comes back in the longer gaps. The slider in the panel leaves some of it in if you'd rather.
+
+## Check the timing
+
+**Copy report** gives the start offset for each line in video time. At 1.5x, for example, a 150 ms offset on the video clock represents 100 ms of waiting.
+
+**Copy timings** copies a JSON summary and recent events for the current watch. It tracks startup, cache hits, missed lines, cuts and seeks. It leaves out dialogue, audio, names, video IDs and credentials. Starts are estimates from the browser's clocks. Check by ear to confirm what reached the speakers.
+
+For the [local timing checks](benchmarks/README.md#first-watch-helper-timing), you can use a fake provider without a key. The separate [tab benchmark](benchmarks/README.md#speaker-decisions-during-playback) measures how soon a change of speaker can be detected.
 
 ## Fix the cast
 
 It guesses who's speaking from the script alone, so some lines will come out in the wrong voice.
 
-- **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. It's right from the next time that line plays.
+- **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. An already-played line can keep its old voice on rewind. Restart the dub to pick up the saved correction.
 - **Wrong voice for a character:** open **Cast** in the panel and pick another. Lines still to come change at once.
 - **Start over:** press **Cast again**. Voices you picked stay with the series, but corrected lines are guessed again.
 
@@ -99,15 +107,19 @@ The dub language also picks the caption track. There's no translation yet, so a 
 - Act like a real performer. The moods are a nudge, not a performance
 - Other sites. It's YouTube only for now, and it doesn't touch copy-protected video
 - Good automatic captions. They arrive in fragments, so expect a choppy dub
+- Separate two speakers whose captions start less than 150 ms apart. Their words currently share the first speaker's voice
 
 ## Run the tests
 
 ```bash
 python3 -m unittest tests/test_helper.py tests/test_casting.py
-cd tests && npm install && npm test
+(cd tests && npm ci && npm test)
+node --test benchmarks/*.test.js
+(cd benchmarks && python3 -m unittest test_first_watch test_timeline)
 ```
 
-The second line needs Node 22 or newer, and port 8765 free, so stop the helper first.
+The page tests need Node 22 or newer and free ports 8765 and 8799.
+They start a temporary helper and a fake provider. See the [benchmark setup](benchmarks/README.md) for the optional audio analysis environment.
 
 ## The voice test
 
