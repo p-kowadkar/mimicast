@@ -1,0 +1,12 @@
+.local/
+.venv/
+*.onnx
+*.safetensors
+*.flac
+*.mp4
+*.webm
+*.m4a
+*.aiff
+*.mp3
+*.ogg
+*.mkv

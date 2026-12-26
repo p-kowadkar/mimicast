@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mimicast · Tab audio benchmark</title>
+<style>
+  :root { color-scheme: dark; --mint: #80ebc6; --line: #364044 }
+  * { box-sizing: border-box }
+  body { max-width: 940px; margin: auto; padding: 4vh 5vw 8vh; background: #101619;
+    color: #f0f5f5; font: 16px/1.55 system-ui; font-variant-numeric: tabular-nums }
+  header, .row, label { display: flex; align-items: center; gap: 12px; flex-wrap: wrap }
+  header { justify-content: space-between; padding-bottom: 20px; border-bottom: 1px solid var(--line) }
+  header b { letter-spacing: -.04em; font-size: 21px }
+  header span, small { font: 13px ui-monospace, monospace; color: var(--mint) }
+  h1 { margin: 40px 0 8px; font-size: clamp(30px,5vw,48px); line-height: 1.14; letter-spacing: -.045em }
+  h2 { font-size: 21px; margin: 24px 0 8px }
+  p { color: #bdc9ca; max-width: 72ch; margin: 8px 0 20px }
+  button,select { border: 1px solid var(--line); border-radius: 8px; padding: 12px 18px;
+    font: 600 15px system-ui; background: #20292e; cursor: pointer }
+  button:hover:enabled { filter: brightness(1.14) }
+  #start { background: var(--mint); color: #0b2824 }
+  button:disabled { opacity: .48; cursor: default }
+  progress { accent-color: var(--mint); width: 100%; height: 9px; margin-top: 24px }
+  #state { padding: 8px 0 20px; color: var(--mint) }
+  #players label { justify-content: space-between; margin: 8px 0 }
+  audio { height: 38px; width: min(100%, 500px) }
+  table { width: 100%; font-size: 14px; border-collapse: collapse; text-align: left }
+  th, td { padding: 9px 8px; border-bottom: 1px solid var(--line); white-space: nowrap }
+  th { color: #a5b4bb; font-weight: 500 }
+  [hidden] { display: none }
+</style>
+</head>
+<body>
+<header><b>Mimicast</b><span>LOCAL AUDIO BENCHMARK</span></header>
+<main>
+  <h1>Listen to a playing tab</h1>
+  <p>Play a video, then choose its browser tab and turn on <b>Share tab audio</b>.
+  Only audio goes to the local analyzer. No microphone, subtitles or saved clips needed.</p>
+  <div class="row">
+    <button id="start">Choose a tab</button>
+    <label>Limit <select id="limit"><option>15</option><option>30</option>
+      <option>60</option><option selected>90</option><option>120</option></select> seconds</label>
+    <button id="stop" disabled>Finish early</button>
+    <button id="clear" disabled>Clear</button>
+  </div>
+  <progress id="progress" aria-label="Captured audio" value="0" max="90"></progress>
+  <div role="status" id="state">Waiting for a tab</div>
+  <section id="results" hidden>
+    <h2>Check the separation</h2>
+    <div id="players"></div>
+    <p id="metrics"></p>
+    <h2>Who spoke when</h2>
+    <p>Compare two ways of grouping voices on the same detected speech segments. Each column starts
+    its own numbering. The character model skips overlaps and very short replies. Unknown emotions
+    and incorrect language guesses are common on short lines.</p>
+    <label>Analysis <select id="view"><option value="dialogue">Isolated dialogue</option>
+      <option value="original">Original mix</option></select></label>
+    <p id="summary"></p>
+    <div style="overflow:auto"><table>
+      <thead><tr><th>Time (s)</th><th>WeSpeaker</th><th>Character</th><th>Language</th><th>Emotion</th><th>Event</th><th>dBFS</th></tr></thead>
+      <tbody id="turns"></tbody>
+    </table></div>
+  </section>
+  <p>Audio stays in memory on this computer. Clear the session or close the page to release it. Use a tab you have permission to capture.</p>
+</main>
+<script src="/live.js"></script>
+</body>
+</html>
