@@ -140,6 +140,13 @@ stay in memory. Join by request IDs. Each `elapsed_ms` starts at helper receipt.
 Subtract `queued` from `acquired` to measure waiting for an identical clip.
 Never subtract clocks from different processes.
 
+To match locally exported timings, run
+`python3 benchmarks/timeline.py --match player.json helper.json` with the
+player timing export and the helper trace response. Keep these files out of Git.
+Each dispatch gets one row. Missing events yield nulls, including when the
+trace has wrapped. A cache hit has no synthesis measurement. The fake run
+counts calibration characters separately from generated dialogue.
+
 For local unit tests, install the repository's test dependencies first.
 
 ```sh

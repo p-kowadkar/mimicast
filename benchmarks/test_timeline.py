@@ -1,7 +1,7 @@
 import json
 import unittest
 
-from timeline import FIXTURE, dispatch, distribution, replay, summarize
+from timeline import FIXTURE, dispatch, distribution, match_requests, replay, summarize
 
 
 class TimelineTest(unittest.TestCase):
@@ -37,3 +37,16 @@ class TimelineTest(unittest.TestCase):
             dispatch("test", {"rate": 0}, {})
         self.assertIsNone(distribution([])["p95"])
         self.assertEqual(distribution([1, 2, 5]), {"n": 3, "p50": 2, "p95": 5})
+
+    def test_partial_and_out_of_order_traces_do_not_cross_attempts_or_sessions(self):
+        base = dict(generation=0, cue_id="4", revision=0, attempt=0)
+        requests = [base, dict(base, attempt=1), dict(base, generation=1), dict(base, revision=1)]
+        def mark(i, stage, ms, session="demo"):
+            return dict(requests[i], kind="clip", session_id=session, event=stage, elapsed_ms=ms)
+        events = [mark(1, "queued", 5), mark(0, "failed", 48), mark(1, "acquired", 25),
+                  mark(2, "ready", 9, "other"), mark(1, "ready", 30), mark(3, "cancelled", 2)]
+        rows = match_requests("demo", requests, events)
+        self.assertEqual([r["status"] for r in rows], ["failed", "ready", None, "cancelled"])
+        self.assertEqual(rows[1]["queue_ms"], 20)
+        self.assertIsNone(rows[0]["queue_ms"])
+        self.assertIsNone(rows[2]["elapsed_ms"])

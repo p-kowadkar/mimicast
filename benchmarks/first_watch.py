@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.request import Request, urlopen
 
-from timeline import FIXTURE, dispatch, replay, summarize
+from timeline import FIXTURE, dispatch, distribution, match_requests, replay, summarize
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tests"), str(ROOT / "helper")]
@@ -49,6 +49,7 @@ def run():
         report = {"reference": summarize(replay(fixture, scene))}
         for session in ("cold", "warm"):
             calls = len(provider.timings)
+            speech_calls = len(provider.calls)
             started = time.monotonic()
             cast = send("/cast", {"video": "fixture", "original": [], "lines": lines,
                                   "trace": {"session_id": session}})
@@ -57,6 +58,7 @@ def run():
                 cast = send("/cast?video=fixture")
             if cast["state"] != "done":
                 raise RuntimeError("Synthetic cast failed or timed out")
+            calibration = sum(len(call["text"]) for call in provider.calls[speech_calls:])
             for line, meta in zip(lines, requests):
                 who, mood = cast["lines"][str(line["index"])]
                 send("/clip", {"video": "fixture", "line": line["index"], "text": line["text"],
@@ -64,16 +66,17 @@ def run():
                 if line["index"] == 0:
                     first = (time.monotonic() - started) * 1000
             events = send("/trace?session_id=" + session)["events"]
-            ready = [e for e in events if e["kind"] == "clip" and e["event"] == "ready"]
-            if len(ready) != len(lines):
+            matches = match_requests(session, requests, events)
+            if any(row["status"] != "ready" for row in matches):
                 raise RuntimeError("Incomplete helper trace")
             report[session] = {
                 "first_response_ms": round(first, 2), "provider_calls": len(provider.timings) - calls,
-                "clip_cache_hits": sum(e["hit"] for e in ready),
+                "fake_provider_ms": distribution(t["elapsed_ms"] for t in provider.timings[calls:]),
+                "clip_cache_hits": sum(row["hit"] for row in matches),
+                "calibration_chars": calibration,
                 "generated_chars": sum(e.get("generated_chars", 0) for e in events),
                 "cast_elapsed_ms": {e["event"]: e["elapsed_ms"] for e in events if e["kind"] == "cast"},
-                "cue_elapsed_ms": {r["cue_id"]: {e["event"]: e["elapsed_ms"] for e in events
-                                                if e["cue_id"] == r["cue_id"]} for r in ready},
+                "requests": matches,
             }
         return report
 

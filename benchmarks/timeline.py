@@ -62,10 +62,53 @@ def summarize(rows):
     return {**results, "due": due, "miss_rate": len(results["missed"]) / due if due else None,
             "stale_starts": sum(r["start_media_ms"] is not None and r["start_media_ms"] >= r["until_ms"]
                                 for r in rows),
-            "late_ms": distribution(r["late_ms"] for r in rows if r["late_ms"] is not None)}
+            "late_ms": distribution(r["late_ms"] for r in rows if r["late_ms"] is not None),
+            "ready_lead_ms": distribution(r["ready_lead_ms"] for r in rows if r["ready_lead_ms"] is not None)}
+
+
+def match_requests(session, requests, events):
+    """Match player dispatches to helper events, retaining retries and missing responses."""
+    keys = ("generation", "cue_id", "revision", "attempt")
+
+    def identity(event):
+        return tuple(event[k] for k in keys)
+
+    groups = {}
+    for event in events:
+        if event["kind"] == "clip" and event["session_id"] == session:
+            groups.setdefault(identity(event), {})[event["event"]] = event
+
+    result = []
+    for request in requests:
+        group = groups.get(identity(request), {})
+
+        def duration(start, end):
+            if start in group and end in group:
+                return round(group[end]["elapsed_ms"] - group[start]["elapsed_ms"], 3)
+
+        terminal = next((group[k] for k in ("ready", "failed", "cancelled") if k in group), {})
+        row = {k: request[k] for k in keys}
+        row.update(budget_ms=request.get("budget_ms"), status=terminal.get("event"),
+                   elapsed_ms=terminal.get("elapsed_ms"), hit=group.get("cache", {}).get("hit"),
+                   queue_ms=duration("queued", "acquired"),
+                   synthesis_ms=duration("synthesis_start", "synthesis_end"),
+                   duration_ms=terminal.get("duration_ms"),
+                   generated_chars=group.get("synthesis_end", {}).get("generated_chars"))
+        result.append(row)
+    return result
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--match", nargs=2, type=Path, metavar=("PLAYER", "HELPER"),
+                        help="Match a player timings export to a helper trace response")
+    args = parser.parse_args()
+    if args.match:
+        player, helper = [json.loads(path.read_text()) for path in args.match]
+        requests = [e for e in player["events"] if e["event"] == "dispatch"]
+        print(json.dumps(match_requests(player["session_id"], requests, helper["events"]), indent=2))
+        raise SystemExit
     fixture = json.loads(FIXTURE.read_text())
     for case in fixture["cases"]:
         cues = replay(fixture, case)
