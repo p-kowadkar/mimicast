@@ -34,6 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import casting  # noqa: E402
+from timings import Timings  # noqa: E402
 
 VERSION = "0.2.0"
 DATA = Path(os.environ.get("MIMICAST_DATA") or HERE / "data")
@@ -192,7 +193,8 @@ def call(path, body, key):
             with urllib.request.urlopen(request, timeout=90) as reply:
                 return json.load(reply)
         except urllib.error.HTTPError as e:
-            detail = e.read().decode(errors="replace")
+            with e:
+                detail = e.read().decode(errors="replace")
             if e.code in (429, 500, 503) and attempt < 2:
                 time.sleep(1.5 * 2 ** attempt)
                 continue
@@ -242,6 +244,15 @@ def chat(prompt, max_tokens, config, key, model=None):
     return answer, rupees
 
 
+def duration_ms(audio):
+    """Report the untrimmed duration when available. Diagnostics must never reject a clip."""
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as clip:
+            return round(1000 * clip.getnframes() / clip.getframerate(), 3)
+    except (EOFError, wave.Error, ValueError, ZeroDivisionError):
+        return None
+
+
 def measure(audio):
     """The pitch of a WAV clip in hertz, or None."""
     with wave.open(io.BytesIO(audio)) as clip:
@@ -273,23 +284,35 @@ class Studio:
                                        "Raise daily_character_limit in helper/config.json to go on.")
             self.pending += chars
 
-    def clip(self, text, video, line, part=None, mood="neutral"):
+    def clip(self, text, video, line, part=None, mood="neutral", trace=None):
         config = load_config()
         body = request_body(text, config, part, mood)
         text = body["text"]
         name = clip_id(body)
         with self.guard:
             lock = self.busy.setdefault(name, threading.Lock())
+        if trace:
+            trace.mark("queued")
         with lock:
+            if trace:
+                trace.mark("acquired")
             audio = self.clips.read(name)
             saved = audio is not None
+            if trace:
+                trace.mark("cache", hit=saved)
             if not saved:
                 if not self.key:
                     raise SpeechError(503, "No Sarvam key. Put it in helper/.env, then restart the helper.")
                 self.reserve(len(text), config["daily_character_limit"])
                 try:
+                    if trace:
+                        trace.mark("synthesis_start")
                     audio = speak(body, self.key)
+                    if trace:
+                        trace.mark("synthesis_end", generated_chars=len(text))
                     self.clips.save(name, body, audio)
+                    if trace:
+                        trace.mark("saved")
                 finally:
                     with self.guard:
                         self.pending -= len(text)
@@ -342,12 +365,13 @@ class Casts:
 
     # -- the job --
 
-    def begin(self, body):
+    def begin(self, body, trace):
         video, lines, original = body["video"], body["lines"], body["original"]
         config = load_config()
         mark = hashlib.sha256(json.dumps([[l["text"] for l in lines], config["language_code"]]).encode()).hexdigest()[:16]
         with self.lock:
             if self.jobs.get(video, {}).get("state") == "working":
+                trace.mark("cancelled", joined=True)
                 return self.view(video)
             old = self.saved(video)
             if not old or old["mark"] != mark or body.get("again"):
@@ -355,15 +379,19 @@ class Casts:
             name = casting.roster_name(config["model"], config["language_code"])
             if old and all(name in c.get("voices", {}) for c in old["characters"]):
                 self.jobs[video] = {"state": "done"}
+                trace.mark("ready", hit=True)
                 return self.view(video)
             self.jobs[video] = {"state": "working", "step": "Starting"}
-        threading.Thread(target=self.run, args=(body, mark, config, old), daemon=True).start()
+        threading.Thread(target=self.run, args=(body, mark, config, old, trace), daemon=True).start()
         return self.view(video)
 
-    def run(self, body, mark, config, cast):
+    def run(self, body, mark, config, cast, trace):
         video, spent = body["video"], []
 
         def step(text):
+            trace.mark({"Reading the script": "roster_start",
+                        "Working out who says what": "labels_start",
+                        "Choosing the voices": "calibration_start"}.get(text, "cast_step"))
             print(f"  cast: {text}", flush=True)
             with self.lock:
                 self.jobs[video] = {"state": "working", "step": text}
@@ -390,13 +418,14 @@ class Casts:
                         "fixed": {}, "rupees": round(sum(spent), 3)}
             step("Choosing the voices")
             self.listen(config)
+            trace.mark("assignment_start")
             with self.lock:
                 self.fill_voices(cast, config)
                 self.jobs[video] = {"state": "done"}
-            for c in cast["characters"]:
-                print(f"  cast: {c['name']}, {c['sex'] or 'sex unknown'}: {list(c.get('voices', {}).values())}", flush=True)
+                trace.mark("ready", hit=False, calls=len(spent))
             print(f"  cast: reading the script cost about Rs {sum(spent):.2f}", flush=True)
         except Exception as e:  # the dub goes on in one voice, so say why and stop
+            trace.mark("failed")
             print(f"  cast failed: {type(e).__name__}: {e}", flush=True)
             with self.lock:
                 self.jobs[video] = {"state": "failed", "error": str(e)[:300]}
@@ -553,7 +582,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Access-Control-Allow-Headers", "content-type, x-mimicast-token")
             self.send_header("Access-Control-Allow-Methods", "GET, POST")
-            self.send_header("Access-Control-Expose-Headers", "x-mimicast-saved")
+            self.send_header("Access-Control-Expose-Headers", "x-mimicast-saved, x-mimicast-trace")
+        if self.command == "POST" and self.trace and self.trace.fields:
+            self.send_header("X-Mimicast-Trace", json.dumps(self.trace.fields, separators=(",", ":")))
         for name, value in extra:
             self.send_header(name, value)
         self.end_headers()
@@ -585,10 +616,13 @@ class Handler(BaseHTTPRequestHandler):
             raise SpeechError(400, "The request wasn't readable.") from None
 
     def handle_call(self, work):
+        self.trace = None
         try:
             self.trusted()
             work()
         except SpeechError as e:
+            if self.trace:
+                self.trace.mark("failed", status=e.status)
             if e.status not in (401, 403):
                 print(f"  problem: {e}", flush=True)
             self.close_connection = True
@@ -596,6 +630,8 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as e:  # keep serving; one bad line shouldn't end the dub
+            if self.trace:
+                self.trace.mark("failed", status=500)
             print(f"  unexpected: {type(e).__name__}: {e}", flush=True)
             self.close_connection = True
             self.answer(500, {"error": f"The helper hit an unexpected {type(e).__name__}."})
@@ -608,6 +644,9 @@ class Handler(BaseHTTPRequestHandler):
             path, _, query = self.path.partition("?")
             if path == "/status":
                 self.answer(200, self.server.studio.status())
+            elif path == "/trace":
+                session = urllib.parse.parse_qs(query).get("session_id", [None])[0]
+                self.answer(200, {"events": self.server.timings.snapshot(session)})
             elif path == "/cast":
                 self.answer(200, self.server.casts.view(urllib.parse.parse_qs(query).get("video", [""])[0]))
             else:
@@ -617,8 +656,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         def work():
             body = self.read_json(MAX_SCRIPT if self.path == "/cast" else MAX_BODY)
+            if self.path in ("/cast", "/clip"):
+                self.trace = self.server.timings.begin(body.get("trace"), self.path[1:])
             if self.path == "/cast":
-                self.answer(200, self.server.casts.begin(read_script_request(body)))
+                self.answer(200, self.server.casts.begin(read_script_request(body), self.trace))
             elif self.path == "/cast/edit":
                 self.answer(200, self.server.casts.edit(body))
             elif self.path == "/settings":
@@ -639,9 +680,11 @@ class Handler(BaseHTTPRequestHandler):
         began = time.monotonic()
         who, mood = str(body.get("who") or "")[:4], str(body.get("mood") or "neutral")[:20]
         part = self.server.casts.part(video[:80], who) if who else None
-        audio, saved = self.server.studio.clip(text.strip(), video[:80], line, part, mood)
+        audio, saved = self.server.studio.clip(text.strip(), video[:80], line, part, mood, self.trace)
+        if self.trace.fields:
+            self.trace.mark("ready", hit=saved, duration_ms=duration_ms(audio))
         took = "saved" if saved else f"{time.monotonic() - began:.1f}s"
-        print(f"  line {line + 1:>4}  {took:>6}  {(part or {}).get('speaker', 'plain voice')}, {mood}: {text[:60]}", flush=True)
+        print(f"  line {line + 1:>4}  {took:>6}", flush=True)
         self.answer(200, audio, "audio/wav", [("X-Mimicast-Saved", "1" if saved else "0")])
 
 
@@ -651,6 +694,7 @@ def make_server(port, key, token, data=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     server.token = token
+    server.timings = Timings()
     server.studio = Studio(key, Clips(data))
     server.casts = Casts(data, server.studio)
     return server

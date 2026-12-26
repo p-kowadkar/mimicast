@@ -14,6 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "helper")]
 import fake_sarvam
 import helper
+from timings import Timings
 
 EXTENSION = "chrome-extension://abcdefghijklmnop"
 
@@ -51,8 +52,11 @@ class HelperTest(unittest.TestCase):
             with e:
                 return e.code, e.headers, e.read()
 
-    def line(self, text="Hello there.", line=0, who=None, mood=None, **more):
-        return self.ask("/clip", {"video": "abc", "line": line, "text": text, "who": who, "mood": mood}, **more)
+    def line(self, text="Hello there.", line=0, who=None, mood=None, trace=None, **more):
+        body = {"video": "abc", "line": line, "text": text, "who": who, "mood": mood}
+        if trace is not None:
+            body["trace"] = trace
+        return self.ask("/clip", body, **more)
 
     def test_makes_a_clip_once_and_keeps_it(self):
         status, headers, audio = self.line()
@@ -61,6 +65,69 @@ class HelperTest(unittest.TestCase):
         self.assertEqual((headers["X-Mimicast-Saved"], again), ("1", audio))
         self.assertEqual(len(self.sarvam.calls), 1)
         self.assertEqual(self.sarvam.calls[0]["model"], "bulbul:v4-flash")
+
+    def events(self, session="demo"):
+        status, _, data = self.ask("/trace?session_id=" + session)
+        self.assertEqual(status, 200)
+        return json.loads(data)["events"]
+
+    def test_optional_trace_is_private_and_does_not_change_cache_identity(self):
+        trace = dict(session_id="demo", generation=2, cue_id="A", revision=1, attempt=0,
+                     media_ms=12, cue_start_ms=1512, budget_ms=1000, rate=1.5)
+        line = "Private dialogue."
+        code, headers, audio = self.line(line, trace={**trace, "text": line, "token": "secret"})
+        self.assertEqual(code, 200)
+        self.assertEqual(json.loads(headers["X-Mimicast-Trace"]), trace)
+        self.assertNotIn("trace", self.sarvam.calls[0])
+        self.assertEqual(self.line(line, trace={**trace, "attempt": 1})[2], audio)
+        self.assertEqual(self.line(line)[2], audio)
+        self.assertEqual(len(self.sarvam.timings), 1)
+        events = self.events()
+        self.assertEqual(self.ask("/trace", token="wrong")[0], 401)
+        self.assertEqual(self.ask("/trace", Origin="https://example.org")[0], 403)
+        self.assertEqual(self.events("other"), [])
+        for private in (line, "secret", "test-key", "speaker", "abc"):
+            self.assertNotIn(private, json.dumps(events))
+        self.assertEqual([e["event"] for e in events if e["attempt"] == 0],
+                         ["received", "queued", "acquired", "cache", "synthesis_start",
+                          "synthesis_end", "saved", "ready"])
+        ready = [e for e in events if e["event"] == "ready"]
+        self.assertEqual([e["hit"] for e in ready], [False, True])
+        self.assertGreater(ready[0]["duration_ms"], 0)
+        self.assertEqual(sum(e.get("generated_chars", 0) for e in events), len(line))
+
+    def test_bad_metadata_does_not_break_speech_and_failures_terminate_once(self):
+        for trace in (1, None, {"session_id": "demo", "cue_id": "contains spaces"},
+                      {"session_id": "demo", "cue_id": "A", "attempt": True}):
+            self.assertEqual(self.line(trace=trace)[0], 200)
+        self.assertFalse(self.events())
+        self.sarvam.failures = [(400, "invalid request")]
+        self.assertEqual(self.line("Another line.", trace={"session_id": "demo", "cue_id": 0})[0], 502)
+        self.assertEqual([e["event"] for e in self.events() if e["event"] in ("ready", "failed")], ["failed"])
+
+    def test_cast_trace_covers_async_work_and_replay(self):
+        trace = {"session_id": "demo"}
+        self.assertEqual(self.cast(trace=trace)["state"], "done")
+        events = self.events()
+        self.assertEqual([r["event"] for r in events],
+                         ["received", "roster_start", "labels_start", "calibration_start", "assignment_start", "ready"])
+        self.assertNotIn("demo", json.dumps(self.sarvam.chats))
+        self.assertNotIn("demo", json.dumps(self.server.casts.saved("abc")))
+        calls = len(self.sarvam.timings)
+        self.assertEqual(self.cast(trace={**trace, "generation": 1})["state"], "done")
+        self.assertTrue(self.events()[-1]["hit"])
+        self.assertEqual(len(self.sarvam.timings), calls)
+
+    def test_trace_is_bounded_and_uses_elapsed_time(self):
+        clock = [50]
+        timings = Timings(capacity=2, clock=lambda: clock[0])
+        request = timings.begin({"session_id": "demo", "cue_id": 1}, "clip")
+        request.mark("queued")
+        clock[0] += .025
+        request.mark("ready")
+        request.mark("failed")
+        self.assertEqual([(e["event"], e["elapsed_ms"]) for e in timings.snapshot()],
+                         [("queued", 0), ("ready", 25)])
 
     def test_saved_clips_survive_a_restart_and_need_no_key(self):
         self.line()
@@ -74,8 +141,12 @@ class HelperTest(unittest.TestCase):
     def test_the_same_line_asked_for_at_once_is_paid_for_once(self):
         self.sarvam.delay = 0.2
         with ThreadPoolExecutor(6) as pool:
-            replies = list(pool.map(lambda i: self.line(line=i)[0], range(6)))
+            replies = list(pool.map(lambda i: self.line(line=i, trace={"session_id": "demo", "cue_id": i})[0],
+                                    range(6)))
         self.assertEqual((replies, len(self.sarvam.calls)), ([200] * 6, 1))
+        ready = [row for row in self.events() if row["event"] == "ready"]
+        self.assertEqual({r["cue_id"] for r in ready}, set(range(6)))
+        self.assertEqual(sum(r["hit"] for r in ready), 5)
 
     def test_refuses_strangers(self):
         self.assertEqual(self.line(token="wrong")[0], 401)

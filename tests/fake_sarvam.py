@@ -44,6 +44,7 @@ class Fake(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        started = time.monotonic()
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         server = self.server
         chatting = self.path.endswith("/chat/completions")
@@ -68,6 +69,9 @@ class Fake(BaseHTTPRequestHandler):
             status = 200
             data = {"audios": [base64.b64encode(tone(len(body["text"]) / 15 / body.get("pace", 1), rate, 120 if body["speaker"].startswith(MEN) else 220)).decode()]}
         data = json.dumps(data).encode()
+        with server.lock:
+            server.timings.append({"kind": "chat" if chatting else "speech", "status": status,
+                                   "elapsed_ms": (time.monotonic() - started) * 1000})
         self.send_response(status)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -78,6 +82,7 @@ def start(port=0, delay=0.0, log=None):
     server = ThreadingHTTPServer(("127.0.0.1", port), Fake)
     server.daemon_threads = True
     server.calls, server.failures, server.lock, server.delay = [], [], threading.Lock(), delay
+    server.timings = []
     server.chats, server.chat_failures, server.log, server.thinking = [], [], log, False
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server
