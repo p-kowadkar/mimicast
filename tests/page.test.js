@@ -53,7 +53,7 @@ function background(stored) {
     storage: { local: { get: async () => stored, setAccessLevel() {} } },
     runtime: { id: "me", onMessage: { addListener: (f) => { listener = f; } } },
   };
-  const world = vm.createContext({ chrome, fetch, btoa, Uint8Array, String, JSON, console });
+  const world = vm.createContext({ chrome, fetch, btoa, Uint8Array, String, JSON, console, performance });
   world.importScripts = (name) => vm.runInContext(read(name), world);
   vm.runInContext(read("background.js"), world);
   return (message) => new Promise((done) => {
@@ -121,15 +121,27 @@ function youtube({ video = "kosys", languages = ["ja", "en"], captionsOn = false
   let panel;
   const attach = window.Element.prototype.attachShadow;
   window.Element.prototype.attachShadow = function (options) { panel = attach.call(this, options); return panel; };
-  const send = background(stored);
+  const pass = background(stored);
+  const sent = [];
+  const send = (message) => { sent.push(message); return pass(message); };
   const refuse = async (message) => (message.type === "cast" ? { ok: true, data: { state: "failed", error: "no credits" } } : send(message));
   window.chrome = { runtime: { id: "me", sendMessage: cast ? send : refuse } };
   // jsdom leaves event.source empty; browsers fill it in.
   window.postMessage = (data) => setTimeout(() => window.dispatchEvent(new window.MessageEvent("message", { data: structuredClone(data), source: window })), 0);
-  for (const name of ["lib/captions.js", "lib/audio.js", "lib/dubber.js", "content.js"]) window.eval(read(name));
+  const copied = [];
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied.push(text); } } });
+  // Load what the manifest loads, in its order.
+  for (const name of JSON.parse(read("manifest.json")).content_scripts[1].js) window.eval(read(name));
 
   return {
-    window, state, sounds, levels, element,
+    window, state, sounds, levels, element, sent,
+    async timings() {
+      const button = [...panel.querySelectorAll("button")].find((b) => b.textContent === "Copy timings");
+      if (button.hidden) return null;
+      button.click();
+      await wait(0);
+      return copied.pop();
+    },
     text: () => [...panel.querySelectorAll(".box > p")].filter((p) => !p.hidden).map((p) => p.textContent).join(" | "),
     press: () => panel.querySelector("button.main").click(),
     panel: () => panel,
@@ -169,6 +181,24 @@ test("dubs a page: every line in hand first, each on time, the original lowered,
   assert.equal(Math.min(...page.levels), 0);
   assert.ok(!/Sarvam|helper|failed/i.test(page.text()), page.text());
 
+  // The timings cover the whole way from the click, and give nothing away.
+  const copied = await page.timings();
+  const { summary, events, session_id } = JSON.parse(copied);
+  const steps = ["click", "helper_ready", "captions_ready", "cast_request", "cast_ready", "dub_start", "first_ready", "first_scheduled", "first_started"];
+  steps.reduce((before, step) => { assert.ok(summary.startup_ms[step] >= before, `${step}: ${JSON.stringify(summary.startup_ms)}`); return summary.startup_ms[step]; }, 0);
+  assert.ok(summary.startup_ms.original_ready > 0);
+  assert.equal(events.find((e) => e.event === "dub_start").count, 0);
+  assert.ok(summary.cues.started >= 5 && summary.cues.missed === 0 && summary.cues.stale_starts === 0, JSON.stringify(summary.cues));
+  assert.ok(summary.late_ms.p95 <= 100, JSON.stringify(summary.late_ms));
+  const way = events.filter((e) => e.cue_id === "0").map((e) => e.event);
+  assert.deepEqual(way.filter((name) => !name.startsWith("first_")), ["dispatch", "reply", "decoded", "ready", "scheduled", "started"]);
+  const reply = events.find((e) => e.event === "reply");
+  assert.ok(reply.helper_ms > 0 && reply.round_trip_ms >= reply.helper_ms - 1, JSON.stringify(reply));
+  for (const secret of ["Someone", "Akane", "Uyagawa", "kosys", "Episode", "OPAP", "angry", token]) assert.ok(!copied.includes(secret), secret);
+  const sent = page.sent.filter((m) => m.body?.trace);
+  assert.equal(sent.find((m) => m.type === "cast").body.trace.session_id, session_id);
+  assert.deepEqual(Object.keys(sent.find((m) => m.type === "clip").body.trace), ["session_id", "generation", "cue_id", "revision", "attempt", "media_ms", "cue_start_ms", "rate"]);
+
   // Swap a voice, and correct the line that's playing.
   const rows = () => [...page.panel().querySelectorAll(".who")];
   assert.deepEqual(rows().slice(0, 2).map((r) => r.children[1].textContent.split(" ")[0]), ["Akane", "Uyagawa"]);
@@ -186,9 +216,11 @@ test("dubs a page: every line in hand first, each on time, the original lowered,
 test("carries on in one voice when casting fails", async (t) => {
   const page = youtube({ video: "nocast", languages: ["en"], cast: false });
   t.after(() => page.close());
+  assert.equal(await page.timings(), null, "nothing to copy before the first click");
   page.press();
   await until(() => /One voice for now\. Casting failed: no credits/.test(page.text()), 8000, page.text());
   await until(() => /[1-9]\d* ready ahead/.test(page.text()), 8000, "clips");
+  assert.ok("cast_failed" in JSON.parse(await page.timings()).summary.startup_ms);
 });
 
 test("captions already on at page load, then a second watch from saved clips", async (t) => {

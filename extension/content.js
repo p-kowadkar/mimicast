@@ -4,6 +4,7 @@
   const { parse, fromRows, choose } = globalThis.MimicastCaptions;
   const { Dubber } = globalThis.MimicastDubber;
   const { readWav } = globalThis.MimicastAudio;
+  const { Trace } = globalThis.MimicastTrace;
 
   const LANGUAGES = new Intl.DisplayNames(["en"], { type: "language" });
   const languageName = (code) => { try { return LANGUAGES.of(code); } catch { return code; } };
@@ -17,7 +18,7 @@
 
   function fresh(video) {
     return { video, state: "idle", lines: [], source: "", language: "", original: null, hearing: null, title: "", channel: "",
-      cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null };
+      cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, trace: null, from: null };
   }
 
   // ---- messages ----------------------------------------------------------------------------
@@ -53,7 +54,12 @@
   // ---- captions ----------------------------------------------------------------------------
 
   async function readCaptions(mine, language) {
-    while (inAd() && show === mine) await pause(300); // the player describes the ad until it ends
+    if (inAd()) {
+      mine.trace.stage("ad_wait");
+      while (inAd() && show === mine) await pause(300); // the player describes the ad until it ends
+      mine.trace.stage("ad_over");
+      mine.from = position(mine);
+    }
     let found = null;
     for (let i = 0; i < 20 && !found && show === mine; i++) {
       found = await askPage("tracks", { video: mine.video }, 1000);
@@ -100,6 +106,7 @@
     const lines = parse(reply?.text);
     if (!lines.length) return;
     mine.original = { language: languageName(track.languageCode), lines };
+    mine.trace.stage("original_ready", { count: lines.length });
     if (mine.dubber) mine.dubber.original = lines;
   }
 
@@ -140,7 +147,9 @@
   async function castVoices(mine, again) {
     Object.assign(mine, { step: "Reading the script", castProblem: "" });
     await Promise.race([mine.hearing, pause(12000)]);
+    mine.trace.stage("cast_request");
     let reply = await askHelper({ type: "cast", body: {
+      trace: { session_id: mine.trace.session, cue_id: "cast", generation: 0, revision: 0, attempt: 0 },
       video: mine.video, title: mine.title, channel: mine.channel, again,
       lines: cues(mine.lines), original: cues(mine.original?.lines || []),
     } });
@@ -154,6 +163,7 @@
     }
     if (reply.ok && reply.data.state === "done") mine.cast = reply.data;
     else mine.castProblem = `One voice for now. Casting failed: ${reply.data?.error || reply.error || "no answer"}`;
+    mine.trace.stage(mine.castProblem ? "cast_failed" : "cast_ready");
     mine.step = "";
   }
 
@@ -177,18 +187,34 @@
 
   // ---- starting and stopping -----------------------------------------------------------------
 
+  // Where the video is, and when that was, to count the lines that go by before the dub is ready.
+  function position(mine) {
+    const video = element();
+    return video && !inAd() ? { media: video.currentTime, at: mine.trace.now(), rate: video.playbackRate } : null;
+  }
+
+  // Null when an ad or a jump makes the answer a guess. A pause is fine.
+  function linesGoneBy(mine) {
+    const [from, to] = [mine.from, position(mine)];
+    if (!from || !to || to.media < from.media || to.media - from.media > ((to.at - from.at) / 1000) * Math.max(from.rate, to.rate) + 1) return null;
+    return performed(mine).filter((line) => line.text && line.start >= from.media && line.start < to.media).length;
+  }
+
   async function begin(file, again = false) {
     const mine = show;
     if (!mine.video || mine.state === "reading" || mine.state === "on") return;
     // Made inside the click, because browsers only let sound start from one.
     context ||= new AudioContext({ latencyHint: "interactive" });
     context.resume();
-    Object.assign(mine, { state: "reading", problem: "" });
+    Object.assign(mine, { state: "reading", problem: "", trace: new Trace() });
+    mine.trace.stage("click");
+    mine.from = position(mine);
     draw();
     try {
       const helper = await askHelper({ type: "status" });
       if (!helper.ok) throw new Error(helper.error);
       if (helper.data.version === "0.1.0") throw new Error("The helper is an older version. Stop it with Ctrl+C and start it again.");
+      mine.trace.stage("helper_ready");
       if (!helper.data.key) throw new Error("The helper has no Sarvam key. Put it in helper/.env and restart the helper.");
       if (file) {
         mine.lines = parse(await file.text());
@@ -201,6 +227,7 @@
         await readCaptions(mine, helper.data.language_code);
       }
       if (show !== mine) return;
+      mine.trace.stage("captions_ready", { count: mine.lines.length });
       if (helper.data.model !== mine.model) mine.cast = null;
       mine.model = helper.data.model;
       draw();
@@ -212,27 +239,34 @@
         video, context, lines: performed(mine), original: mine.original?.lines, blocked: inAd,
         keep: performed(mine).filter((line) => line.mood === "sound"),
         under: Number(slider.value) / 100,
-        getClip: (line) => getClip(mine, line),
+        getClip: (line, stamp) => getClip(mine, line, stamp),
+        trace: mine.trace,
         onProblem: (problem) => { mine.problem = problem.message; },
       });
+      mine.trace.stage("dub_start", { count: linesGoneBy(mine) });
       mine.dubber.start();
       mine.state = "on";
     } catch (problem) {
       Object.assign(mine, { state: "idle", problem: problem.message });
+      mine.trace.stage("startup_failed");
     }
     draw();
   }
 
-  async function getClip(mine, line) {
-    const reply = await askHelper({ type: "clip", body: { video: mine.video, line: line.index, text: line.text, who: line.who, mood: line.mood } });
+  async function getClip(mine, line, stamp) {
+    const { trace } = mine;
+    const asked = trace.now();
+    const reply = await askHelper({ type: "clip", body: { video: mine.video, line: line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
+    const back = trace.now();
+    trace.mark("reply", { ...stamp, round_trip_ms: back - asked, helper_ms: reply?.helper_ms, saved: reply?.saved, status: reply?.status });
     if (!reply?.ok) throw new Error(reply?.error || "The helper didn't answer.");
     mine[reply.saved ? "saved" : "made"]++;
     mine.problem = "";
     const bytes = Uint8Array.from(atob(reply.audio), (c) => c.charCodeAt(0));
     const sound = readWav(bytes);
-    if (sound) return sound;
-    const decoded = await context.decodeAudioData(bytes.buffer);
-    return { samples: decoded.getChannelData(0), rate: decoded.sampleRate };
+    const decoded = !sound && await context.decodeAudioData(bytes.buffer);
+    trace.mark("decoded", { ...stamp, decode_ms: trace.now() - back });
+    return { ...(sound || { samples: decoded.getChannelData(0), rate: decoded.sampleRate }), saved: reply.saved };
   }
 
   function end() {
@@ -298,6 +332,7 @@
   const pick = make("label", more, { textContent: "Caption file" });
   const file = make("input", pick, { type: "file", accept: ".srt,.vtt,.json,.json3,.xml,.ttml" });
   const copy = make("button", more, { type: "button", textContent: "Copy report" });
+  const timings = make("button", more, { type: "button", textContent: "Copy timings", title: "Numbers only: no dialogue, names or video" });
 
   // YouTube treats keys pressed anywhere on the page as shortcuts.
   for (const name of ["keydown", "keyup", "keypress"]) host.addEventListener(name, (e) => e.stopPropagation());
@@ -330,6 +365,12 @@
     setTimeout(() => { copy.textContent = "Copy report"; }, 1500);
   });
 
+  timings.addEventListener("click", async () => {
+    const done = await navigator.clipboard.writeText(JSON.stringify(show.trace, null, 1)).then(() => true, () => false);
+    timings.textContent = done ? "Copied" : "Couldn't copy";
+    setTimeout(() => { timings.textContent = "Copy timings"; }, 1500);
+  });
+
   function write(node, text) {
     if (node.textContent !== text) node.textContent = text;
     node.hidden = !text;
@@ -353,6 +394,7 @@
     if (show.step) write(progress, `${show.step}. This takes a minute or so the first time, and the original plays until then.`);
     drawNow();
     copy.hidden = !now;
+    timings.hidden = !show.trace;
   }
 
   const label = (voice) => voice.replace("_en_", ", ");

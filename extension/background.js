@@ -19,7 +19,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     castEdit: ["/cast/edit", message.body],
   }[message.type];
   if (!asks) return false;
-  MimicastHelper.call(...asks).then(({ bytes, ...reply }) => {
+  const began = performance.now();
+  MimicastHelper.call(...asks).then(({ bytes, ...answer }) => {
+    const reply = { ...answer, helper_ms: performance.now() - began }; // for the timings, on this script's own clock
     respond(bytes ? { ...reply, audio: toBase64(bytes) } : reply);
   });
   return true; // the answer comes later
