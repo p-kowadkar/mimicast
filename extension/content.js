@@ -11,6 +11,8 @@
   const videoOnPage = () => (location.pathname === "/watch" && new URLSearchParams(location.search).get("v")) || "";
   const element = () => document.querySelector("#movie_player video");
   const inAd = () => !!document.querySelector("#movie_player.ad-showing");
+  const PROVIDERS = { local: "Local, on this computer", sarvam: "Sarvam, online" };
+  const SWITCHED = "The voice source changed, so the dub stopped. Press Dub this to start again with the new one.";
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
   let show = fresh("");        // everything about the video on screen
@@ -18,7 +20,7 @@
 
   function fresh(video) {
     return { video, state: "idle", lines: [], source: "", language: "", original: null, hearing: null, title: "", channel: "",
-      cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, trace: null, from: null };
+      provider: "", choice: "", cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, trace: null, from: null };
   }
 
   // ---- messages ----------------------------------------------------------------------------
@@ -47,7 +49,7 @@
       return await chrome.runtime.sendMessage(message);
     } catch {
       // Chrome drops a call after 30 seconds. The helper still finishes and saves it, so the next try is quick.
-      return { ok: false, error: chrome.runtime?.id ? "Sarvam is slow to answer. Trying that line again." : "The extension was updated. Reload this page." };
+      return { ok: false, error: chrome.runtime?.id ? "The helper is slow to answer. Trying again." : "The extension was updated. Reload this page." };
     }
   }
 
@@ -145,12 +147,13 @@
 
   // Has the helper work out who says what and in which mood. If it can't, the dub goes on in one voice.
   async function castVoices(mine, again) {
+    const { provider } = mine;
     Object.assign(mine, { step: "Reading the script", castProblem: "" });
     await Promise.race([mine.hearing, pause(12000)]);
     mine.trace.stage("cast_request");
     let reply = await askHelper({ type: "cast", body: {
       trace: { session_id: mine.trace.session, cue_id: "cast", generation: 0, revision: 0, attempt: 0 },
-      video: mine.video, title: mine.title, channel: mine.channel, again,
+      provider, video: mine.video, title: mine.title, channel: mine.channel, again,
       lines: cues(mine.lines), original: cues(mine.original?.lines || []),
     } });
     for (const start = Date.now(); reply.ok && reply.data.state === "working" && show === mine;) {
@@ -158,13 +161,14 @@
       if (Date.now() - start > 240000) reply = { ok: false, error: "It took too long." };
       else {
         await pause(1200);
-        reply = await askHelper({ type: "castState", video: mine.video });
+        reply = await askHelper({ type: "castState", video: mine.video, provider });
       }
     }
+    mine.step = "";
+    if (reply.status === 409) throw new Error(SWITCHED);
     if (reply.ok && reply.data.state === "done") mine.cast = reply.data;
     else mine.castProblem = `One voice for now. Casting failed: ${reply.data?.error || reply.error || "no answer"}`;
     mine.trace.stage(mine.castProblem ? "cast_failed" : "cast_ready");
-    mine.step = "";
   }
 
   // The lines as they'll be performed. Noises have no words to say, so the original keeps them.
@@ -177,7 +181,10 @@
 
   async function editCast(change, touched) {
     const mine = show;
-    const reply = await askHelper({ type: "castEdit", body: { video: mine.video, ...change } });
+    const { provider, choice } = mine;
+    const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...change } });
+    if (mine.choice !== choice) return; // an answer about voices no longer in use
+    if (reply.status === 409) return switched(mine);
     if (!reply.ok) { mine.problem = reply.error; return; }
     mine.cast = reply.data;
     for (const unit of mine.dubber?.units || []) [unit.who, unit.mood] = mine.cast.lines[unit.index] || [unit.who, unit.mood];
@@ -186,6 +193,16 @@
   }
 
   // ---- starting and stopping -----------------------------------------------------------------
+
+  // The helper was set to another provider during the watch. Two sources never mix in one dub.
+  function switched(mine) {
+    if (mine.state === "on") {
+      mine.dubber.stop();
+      Object.assign(mine, { dubber: null, state: "idle" });
+    }
+    mine.problem = SWITCHED;
+    draw();
+  }
 
   // Where the video is, and when that was, to count the lines that go by before the dub is ready.
   function position(mine) {
@@ -213,23 +230,24 @@
     try {
       const helper = await askHelper({ type: "status" });
       if (!helper.ok) throw new Error(helper.error);
-      if (helper.data.version === "0.1.0") throw new Error("The helper is an older version. Stop it with Ctrl+C and start it again.");
       mine.trace.stage("helper_ready");
-      if (!helper.data.key) throw new Error("The helper has no Sarvam key. Put it in helper/.env and restart the helper.");
+      // The provider is fixed here for the whole watch. A cast belongs to the voices it was made with.
+      const { provider, model, local_voice, language_code } = helper.data;
+      const choice = `${provider} ${provider === "local" ? local_voice : model}`;
+      if (choice !== mine.choice) Object.assign(mine, { provider, choice, cast: null, castProblem: "", made: 0, saved: 0 });
+      const language = language_code.split("-")[0]; // en-US and en-IN read the same captions
       if (file) {
         mine.lines = parse(await file.text());
         mine.cast = null;
         mine.source = file.name;
         if (!mine.lines.length) throw new Error("That file has no lines I can read. Use .srt, .vtt or YouTube's json3.");
-      } else if (!mine.lines.length || (mine.language && mine.language !== helper.data.language_code)) {
-        mine.language = helper.data.language_code;
+      } else if (!mine.lines.length || (mine.language && mine.language !== language)) {
+        mine.language = language;
         mine.cast = null;
-        await readCaptions(mine, helper.data.language_code);
+        await readCaptions(mine, language_code);
       }
       if (show !== mine) return;
       mine.trace.stage("captions_ready", { count: mine.lines.length });
-      if (helper.data.model !== mine.model) mine.cast = null;
-      mine.model = helper.data.model;
       draw();
       if (!mine.cast || again) await castVoices(mine, again);
       if (show !== mine) return;
@@ -254,14 +272,18 @@
   }
 
   async function getClip(mine, line, stamp) {
-    const { trace } = mine;
+    const { trace, provider } = mine;
     const asked = trace.now();
-    const reply = await askHelper({ type: "clip", body: { video: mine.video, line: line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
+    const reply = await askHelper({ type: "clip", body: { provider, video: mine.video, line: line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
     const back = trace.now();
     trace.mark("reply", { ...stamp, round_trip_ms: back - asked, helper_ms: reply?.helper_ms, saved: reply?.saved, status: reply?.status });
+    const current = mine.trace === trace && mine.state === "on"; // not a late answer for a dub that has ended
+    if (current && reply?.status === 409) switched(mine);
     if (!reply?.ok) throw new Error(reply?.error || "The helper didn't answer.");
-    mine[reply.saved ? "saved" : "made"]++;
-    mine.problem = "";
+    if (current) {
+      mine[reply.saved ? "saved" : "made"]++;
+      mine.problem = "";
+    }
     const bytes = Uint8Array.from(atob(reply.audio), (c) => c.charCodeAt(0));
     const sound = readWav(bytes);
     const decoded = !sound && await context.decodeAudioData(bytes.buffer);
@@ -312,6 +334,7 @@
   const top = make("div", box, { className: "top" });
   make("b", top, { textContent: "Mimicast" });
   const toggle = make("button", top, { className: "main", type: "button" });
+  const voices = make("p", box);
   const captions = make("p", box);
   const progress = make("p", box);
   const timing = make("p", box);
@@ -382,6 +405,7 @@
     toggle.textContent = { idle: "Dub this", reading: "Reading...", on: "Stop" }[show.state];
     toggle.disabled = show.state === "reading";
     if (show.state === "reading" && show.step) toggle.textContent = "Casting...";
+    write(voices, show.state !== "idle" && show.provider ? `Voices: ${PROVIDERS[show.provider]}` : "");
     const count = show.lines.length;
     write(captions, count
       ? `${count} lines read (${show.source})${show.original ? `, plus ${show.original.lines.length} in ${show.original.language}` : ""}`
@@ -391,13 +415,25 @@
     write(timing, now?.spoken || now?.missed
       ? `${now.onTime} of ${now.spoken} on time, worst ${now.worst} ms${now.cut ? `, ${now.cut} cut to fit` : ""}${now.missed ? `, ${now.missed} not ready` : ""}` : "");
     write(problem, show.problem || show.castProblem);
-    if (show.step) write(progress, `${show.step}. This takes a minute or so the first time, and the original plays until then.`);
+    if (show.step) write(progress, `${show.step}. ${show.provider === "sarvam" ? "This takes a minute or so the first time, and the" : "The"} original plays until then.`);
     drawNow();
     copy.hidden = !now;
     timings.hidden = !show.trace;
   }
 
-  const label = (voice) => voice.replace("_en_", ", ");
+  const label = (voice) => voice.name || voice.id.replace("_en_", ", ");
+
+  // Local voices may not say a sex, and a saved voice may have been uninstalled since.
+  function listVoices(menu, voices, chosen) {
+    const option = (parent, v) => make("option", parent, { value: v.id, textContent: label(v) });
+    if (chosen && !voices.some((v) => v.id === chosen)) make("option", menu, { value: chosen, textContent: `${label({ id: chosen })} (not installed)`, disabled: true });
+    for (const v of voices) if (v.sex !== "F" && v.sex !== "M") option(menu, v);
+    for (const [sex, title] of [["F", "Female"], ["M", "Male"]]) {
+      const some = voices.filter((v) => v.sex === sex);
+      if (some.length) { const group = make("optgroup", menu, { label: title }); for (const v of some) option(group, v); }
+    }
+    menu.value = chosen || "";
+  }
 
   function drawCast() {
     cast.hidden = !show.cast && !show.castProblem;
@@ -409,11 +445,7 @@
       make("span", row, { textContent: i < 9 ? i + 1 : "" });
       make("span", row, { textContent: `${person.name} (${person.lines})`, title: `${person.name}, ${person.lines} lines` });
       const voice = make("select", row, { title: `${person.name}'s voice` });
-      for (const [sex, title] of [["F", "Female"], ["M", "Male"]]) {
-        const group = make("optgroup", voice, { label: title });
-        for (const v of show.cast.voices.filter((x) => x.sex === sex)) make("option", group, { value: v.id, textContent: label(v.id) });
-      }
-      voice.value = person.voice || "";
+      listVoices(voice, show.cast.voices, person.voice);
       voice.addEventListener("change", () => editCast({ who: person.id, voice: voice.value }, (unit) => unit.who === person.id));
     }
   }
@@ -433,6 +465,7 @@
       `Mimicast report for ${show.video}`,
       `Captions: ${show.lines.length} lines (${show.source})${show.original ? `, ${show.original.lines.length} in ${show.original.language}` : ""}`,
       `Spoken: ${now.spoken}. Within 200 ms: ${now.onTime}. Worst: ${now.worst} ms. Cut to fit: ${now.cut}. Not ready: ${now.missed}.`,
+      `Voices: ${PROVIDERS[show.provider]}`,
       `Clips: ${show.made} voiced, ${show.saved} saved.`,
       `Browser: ${navigator.userAgent}`,
       `Cast: ${show.cast ? show.cast.characters.map((c) => `${c.name} = ${c.voice} (${c.lines})`).join("; ") : show.castProblem || "none"}`,

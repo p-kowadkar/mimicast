@@ -15,12 +15,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     status: ["/status"],
     clip: ["/clip", message.body],
     cast: ["/cast", message.body],
-    castState: [`/cast?video=${encodeURIComponent(message.video)}`],
+    castState: [`/cast?video=${encodeURIComponent(message.video)}&provider=${encodeURIComponent(message.provider)}`],
     castEdit: ["/cast/edit", message.body],
   }[message.type];
   if (!asks) return false;
   const began = performance.now();
   MimicastHelper.call(...asks).then(({ bytes, ...answer }) => {
+    const problem = message.type === "status" && answer.ok && MimicastHelper.problem(answer.data);
+    if (problem) answer = { ok: false, status: 0, error: problem };
     const reply = { ...answer, helper_ms: performance.now() - began }; // for the timings, on this script's own clock
     respond(bytes ? { ...reply, audio: toBase64(bytes) } : reply);
   });
