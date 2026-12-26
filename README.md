@@ -1,43 +1,40 @@
 # Mimicast
 
-Dubs a captioned YouTube video as you watch it. It reads the captions about a minute ahead, casts a voice for each character, picks a mood for each line, and speaks it all with [Sarvam](https://docs.sarvam.ai) when the captions are due.
+Watch a captioned YouTube video with an English dub generated on your Mac. Mimicast reads about a minute ahead and speaks each line when its caption is due. You can start with no API key and no saved audio.
+
+**Local** uses English voices installed on macOS. Casting and speech stay on your computer. YouTube still needs its normal connection. **Sarvam** is an optional online mode that sends captions and dialogue to [Sarvam](https://docs.sarvam.ai) and can incur charges. Mimicast never switches to it automatically.
 
 I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
 
-**Status: day two (Dec 26, 2026).** The first version, with one voice, ran on real YouTube and the live Sarvam API early on Dec 26. Casting and moods are new.
+**Version 0.3.0** adds local English voices. The original one-voice version was tried on YouTube with the live Sarvam API. Listening to a complete show with the local voices is still an open check.
 
 | Checked | How |
 |-|-|
-| Captions, playback and the live Sarvam voices | One run on one video, on a Mac, by ear |
+| Local speech and replay | Fresh helper, two installed voices, distinct WAVs and exact cache hits with cloud calls blocked |
 | Casting rules, moods, saving, timing, pausing, jumping, volume | Automated tests with a fake Sarvam and a pretend YouTube page |
 | **Not yet:** how often the script reader picks the right speaker or mood | Needs a scored run |
 | **Not yet:** a live-action show, Windows | Needs a first run |
 
 ## Set it up on macOS
 
-Already using Mimicast? To pick up 0.2.1, restart the helper, reload the unpacked extension and refresh open YouTube tabs. Your existing settings and saved clips stay in place.
+**Upgrading from 0.2.1?** Restart the helper, reload the unpacked extension and refresh open YouTube tabs. Old configurations start in Local even if a key exists. Your Sarvam settings, casts and clips stay in place. Choose Sarvam explicitly to use them again.
 
-You need Chrome (keep it up to date), Python 3.9 or newer, and your own Sarvam API key. There is nothing to install.
+You need Chrome, Python 3.9 or newer and at least one installed English system voice. Install more voices for different speakers. The helper uses the Python standard library.
 
-**1. Get the code and add your key**
+**1. Get the code**
 
 ```bash
 git clone https://github.com/p-kowadkar/mimicast
 cd mimicast
-cp helper/env.example helper/.env
-open -e helper/.env
 ```
 
-Replace `your-key` with your key and save. Git ignores that file.
-
-**2. Test the key, then start the helper**
+**2. Start the helper**
 
 ```bash
-python3 helper/helper.py --check
 python3 helper/helper.py
 ```
 
-The first command makes one very short paid call. The second prints a token and keeps running, so leave its window open.
+Leave its window open. The token it prints pairs the extension with this helper in either mode. To test the selected voice separately, run `python3 helper/helper.py --check`. That command makes a short paid call only if you've selected Sarvam.
 
 **3. Load the extension**
 
@@ -50,7 +47,7 @@ The first command makes one very short paid call. The second prints a token and 
 1. Open [Kosys! #3.4](https://www.youtube.com/watch?v=YHvzxVRL3E8). If YouTube was already open, reload the page.
 2. Press play, then **Dub this** in the panel at the bottom right.
 
-You should see "211 lines read (English)", then the casting steps. The first time takes a minute or so, because it reads the whole script and listens to each voice once. The original plays until it's done, so you can pause and wait. After that the cast is saved.
+Look for **Voices: Local, on this computer** and an English caption count. The original plays while the helper prepares speech. You can pause while it gets ahead. With Sarvam the first cast can take longer because it reads the script and measures the voices.
 
 The original goes silent under each spoken line and comes back in the longer gaps. The slider in the panel leaves some of it in if you'd rather.
 
@@ -64,29 +61,34 @@ For the [local timing checks](benchmarks/README.md#first-watch-helper-timing), y
 
 ## Fix the cast
 
-It guesses who's speaking from the script alone, so some lines will come out in the wrong voice.
+Local uses explicit speaker labels such as `[Mina]` or `JO:` in the dub captions, or a label in a single matching original caption. Lines without a clear label share the **Unlabelled** voice. If the captions don't identify anyone, assign a line to **Speaker 2** to start separating them. Local voices use neutral delivery.
 
 - **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. Rewind to before the line to hear the correction.
 - **Wrong voice for a character:** open **Cast** in the panel and pick another. A line already playing finishes in its original voice. Upcoming and replayed lines use the new voice.
-- **Start over:** press **Cast again**. Voices you picked stay with the series, but corrected lines are guessed again.
+- **Cast again** keeps local corrections for the same video and caption tracks. Sarvam keeps the series voices and reconsiders corrected lines.
 
-The same show keeps its voices from one video to the next. When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
+When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
 
 ## Settings
 
-Click the Mimicast toolbar button to change the model, the dub language, or the voice used when there's no cast. The [voice list](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/voices) has a sample of each one, and a voice has to belong to the model you pick. Then press **Stop** and **Dub this** again.
+Use the toolbar popup to choose a provider and fallback voice, then press **Save**. Stop the current dub and press **Dub this** again. If the helper detects a provider change during a watch, the player stops dubbing and restores the original volume.
 
-Everything else is in `helper/config.json`, which the helper creates on its first run:
+### Optional online voices
+
+Put `SARVAM_API_KEY=your-key` in `helper/.env` and restart the helper. Git ignores that file. Choose **Sarvam, online**, select a matching [model and voice](https://docs.sarvam.ai/api/api-guides-tutorials/text-to-speech/voices), set the caption language and save. The extension never receives the key.
+
+The helper creates `helper/config.json` on first run. These settings apply to Sarvam.
 
 - `extra`: any other field Sarvam's text-to-speech accepts, such as `{"pace": 1.1, "temperature": 0.8}`
 - `daily_character_limit`: stops new calls after 40,000 characters a day, about ₹80 on Bulbul v4 Flash. `0` means no limit
 - `moods`: replaces how a mood is spoken, for example `{"angry": {"pace": 1.2, "loudness": 2}}`. The built-in ones are in `helper/casting.py`
 - `chat_model`: the Sarvam-hosted model that reads the script, `sarvam-105b` by default
 
-The dub language also picks the caption track. There's no translation yet, so a Hindi dub needs a video with Hindi captions. Casting works in English on Bulbul v4 Flash, and in every language on Bulbul v3.
+The dub language picks the caption track. There's no translation yet. Local requires English captions. A Hindi dub with Sarvam needs Hindi captions and a compatible voice.
 
 ## If something's off
 
+- If no local voice is ready, install an English voice in macOS speech settings and restart the helper. If a saved voice was removed, select an installed replacement.
 - **"Can't reach the helper":** its window was closed, or Chrome is out of date. Chrome 142 and 143 could block extensions from reaching programs on your own computer.
 - **"YouTube didn't hand over the captions":** reload the page once. If it keeps happening, load an `.srt` or `.vtt` with **Caption file**.
 - **"One voice for now":** the script reader failed, and the panel says why. Press **Stop** and **Dub this** to try again.
@@ -97,9 +99,9 @@ The dub language also picks the caption track. There's no translation yet, so a 
 ## How it works
 
 - `extension/page.js` keeps a copy of the caption reply that YouTube's own player receives. If the player hasn't asked for the track, it switches tracks once to make it ask, then puts your caption setting back. YouTube's transcript panel is the fallback.
-- `helper/helper.py` runs on your computer and holds the key. It listens only on `127.0.0.1`, wants the token, and turns web pages away. Every clip is saved in `helper/data`, so watching again costs nothing.
-- `helper/casting.py` asks the chat model for a list of characters, then for the speaker and mood of each line, 50 lines at a time. It sees the original captions next to the dubbed ones, because those often show who's talking. Plain code does the rest: a name written in the captions beats the guess, a character's voice always matches their sex, and two leads never share a voice. The depth of each Sarvam voice is measured from a real clip.
-- A mood becomes pace, pitch, loudness, temperature and punctuation, which is what Bulbul's settings allow. Screams and laughs with no words are left to the original actor.
+- `helper/helper.py` listens on `127.0.0.1`, checks the pairing token and enforces the selected provider. It stores dialogue, audio and casts under `helper/data`. A cache hit reuses speech from the same provider. Local speech doesn't use the Sarvam character allowance.
+- `helper/local_cast.py` assigns voices from caption labels and saves corrections per video. `helper/speech.py` sends dialogue over standard input to the macOS speech tool and checks the resulting WAV.
+- In Sarvam mode, `helper/casting.py` asks the chat model for characters, then speakers and moods in groups of 50 lines. It uses the original captions and measures the depth of each Sarvam voice. Moods can change pace, pitch, loudness, temperature and punctuation.
 - `extension/lib/dubber.js` books each line with the browser's audio clock, a second or so early. A line that's too long is sped up by at most 1.25x without changing its pitch. If that isn't enough, its end is cut so the next line starts on time.
 
 ## What it can't do
@@ -113,14 +115,13 @@ The dub language also picks the caption track. There's no translation yet, so a 
 ## Run the tests
 
 ```bash
-python3 -m unittest tests/test_helper.py tests/test_casting.py
+python3 -m unittest discover -s tests
 (cd tests && npm ci && npm test)
 node --test benchmarks/*.test.js
 (cd benchmarks && python3 -m unittest test_first_watch test_timeline)
 ```
 
-The page tests need Node 22 or newer and free ports 8765 and 8799.
-They start a temporary helper and a fake provider. See the [benchmark setup](benchmarks/README.md) for the optional audio analysis environment.
+The page tests need Node 22 or newer. They use temporary ports and a fake provider. To check real speech with two installed English voices on a Mac, run `python3 benchmarks/local_watch.py`. See the [benchmark setup](benchmarks/README.md) for optional audio analysis.
 
 ## The voice test
 
