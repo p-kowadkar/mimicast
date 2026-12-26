@@ -7,6 +7,7 @@
 //   original the original-language lines { start, end }, to know when the actors are talking
 //   keep     { start, end } moments where the original must be heard, like a scream
 //   blocked  () => true while something else is on screen, like an ad
+//   trace    optional, a MimicastTrace.Trace. It only watches: playback is the same without it.
 (function (root) {
   "use strict";
   const Sound = typeof module !== "undefined" ? require("./audio.js") : root.MimicastAudio;
@@ -32,8 +33,9 @@
       if (last && line.start - last.start < 0.15) {
         last.text += ` ${line.text}`;
         last.end = Math.max(last.end, line.end);
+        last.merged.push({ index: line.index, who: line.who });
       } else {
-        units.push({ index: line.index, start: line.start, end: line.end, text: line.text, who: line.who, mood: line.mood });
+        units.push({ index: line.index, start: line.start, end: line.end, text: line.text, who: line.who, mood: line.mood, revision: 0, merged: [] });
       }
     }
     units.forEach((unit, i) => { unit.room = (units[i + 1]?.start ?? Infinity) - unit.start; });
@@ -41,8 +43,8 @@
   }
 
   class Dubber {
-    constructor({ video, context, lines, original = [], keep = [], getClip, blocked = () => false, onProblem = () => {}, ...settings }) {
-      Object.assign(this, { video, context, original, keep, getClip, blocked, onProblem }, { set: { ...DEFAULTS, ...settings } });
+    constructor({ video, context, lines, original = [], keep = [], getClip, blocked = () => false, onProblem = () => {}, trace = null, ...settings }) {
+      Object.assign(this, { video, context, original, keep, getClip, blocked, onProblem, trace }, { set: { ...DEFAULTS, ...settings } });
       this.units = group(lines);
       this.clips = new Map();    // unit position -> { state, samples, rate, tries, after }
       this.booked = new Map();   // unit position -> { node, gain, at, until, checked }
@@ -57,27 +59,52 @@
       this.volume = null;        // the viewer's own volume while ducked, otherwise null
       this.restart = this.restart.bind(this);
       this.heardVolume = this.heardVolume.bind(this);
+      this.jumped = this.jumped.bind(this);
+      this.seen = 0;             // the video's time at the last tick, for the trace
     }
 
     start() {
       if (this.running) return;
       this.running = true;
+      // Ahead of restart, so the trace closes the old deadlines before the bookings go.
+      for (const name of ["seeking", "emptied"]) this.video.addEventListener(name, this.jumped);
       for (const name of ["seeking", "seeked", "pause", "play", "ratechange", "emptied"]) this.video.addEventListener(name, this.restart);
       this.video.addEventListener("volumechange", this.heardVolume);
       this.tick();
     }
 
     stop() {
+      if (this.running) {
+        this.noteStarts();
+        this.trace?.stop(this.units, this.seen, this.set.grace);
+      }
       this.running = false;
       this.clear();
+      for (const name of ["seeking", "emptied"]) this.video.removeEventListener(name, this.jumped);
       this.release();
       for (const name of ["seeking", "seeked", "pause", "play", "ratechange", "emptied"]) this.video.removeEventListener(name, this.restart);
       this.video.removeEventListener("volumechange", this.heardVolume);
     }
 
     restart() {
+      this.noteStarts();
       this.clear();
       this.joining = true;
+    }
+
+    jumped() {
+      this.noteStarts();
+      this.trace?.jump(this.units, this.seen, this.set.grace);
+    }
+
+    // Lines that began since the last tick, before their bookings are thrown away.
+    noteStarts() {
+      if (!this.trace) return;
+      for (const [i, sound] of this.booked) {
+        if (sound.checked || sound.noted || this.context.currentTime < sound.heard) continue;
+        sound.noted = true;
+        this.trace.heard(this.units[i], sound.note, "started", null);
+      }
     }
 
     clear() {
@@ -104,6 +131,7 @@
         this.release();
         return;
       }
+      this.seen = video.currentTime;
       this.check();
       this.book();
       this.duck();
@@ -130,15 +158,26 @@
 
     async fetch(i, tries) {
       this.loading++;
+      const unit = this.units[i];
+      const { video, trace } = this;
+      const revision = unit.revision;
+      const playing = () => !video.paused && !video.seeking && !video.ended;
+      const stamp = trace?.dispatch(unit, { media: video.currentTime, rate: video.playbackRate, playing: playing() });
       const mine = { state: "loading", tries };
       this.clips.set(i, mine);
-      const put = (clip) => { if (this.clips.get(i) === mine) this.clips.set(i, clip); }; // unless it was recast meanwhile
+      const put = (clip) => { if (this.clips.get(i) !== mine) return false; this.clips.set(i, clip); return true; }; // unless it was recast meanwhile
       try {
-        const { samples, rate } = await this.getClip(this.units[i]);
+        const { samples, rate, saved } = await this.getClip(unit, stamp);
+        const began = trace?.now();
         const clean = Sound.trim(samples, rate);
+        const trim_ms = trace?.now() - began;
         if (!clean.length) throw new Error("A clip came back silent.");
-        put({ state: "ready", samples: clean, rate });
+        const kept = put({ state: "ready", samples: clean, rate, revision });
+        trace?.ready(stamp, unit, { lead: (unit.start - video.currentTime) / video.playbackRate, playing: playing(), saved,
+          trim_ms, length_ms: (clean.length / rate) * 1000 });
+        if (!kept || !this.running) trace?.ended("discarded", stamp, kept ? "stopped" : "corrected");
       } catch (problem) {
+        trace?.ended("failed", stamp);
         put({ state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
         if (this.running) this.onProblem(problem, this.units[i]);
       } finally {
@@ -151,7 +190,10 @@
       const now = this.video.currentTime;
       let playing = false;
       this.units.forEach((unit, i) => {
-        if (!change(unit) || unit.start < now) return;
+        if (!change(unit)) return;
+        unit.revision++;
+        this.trace?.corrected(unit);
+        if (unit.start < now) return;
         playing ||= this.booked.has(i);
         this.clips.delete(i);
       });
@@ -185,12 +227,14 @@
       if (this.joining) {
         this.joining = false;
         this.next = this.firstFrom(now);
+        this.trace?.join(this.units.slice(0, this.next), now);
         const unit = this.units[this.next];
         // Landed inside a line: pick it up where the video is, or leave that line to the original.
         if (unit && unit.start < now - 0.05) {
           const ready = this.clips.get(this.next)?.state === "ready";
           const into = now - unit.start;
           if (ready && this.plan(this.next).lasts - into > 0.3) this.play(this.next, 0, into, rate);
+          else this.trace?.lost(unit, "skipped", ready ? "nearly_over" : "landed_before_clip");
           this.next++;
         }
       }
@@ -200,7 +244,10 @@
         const clip = this.clips.get(this.next);
         if (clip?.state === "ready" && wait > -set.grace) this.play(this.next, Math.max(0, wait), 0, rate);
         else if (wait > -set.grace) break; // still coming
-        else this.missed.add(this.next);
+        else {
+          this.missed.add(this.next);
+          this.trace?.lost(this.units[this.next], "missed", { loading: "still_waiting", failed: "request_failed", ready: "ready_too_late" }[clip?.state] || "never_requested");
+        }
         this.next++;
       }
     }
@@ -210,12 +257,14 @@
       const clip = this.clips.get(i);
       const { speed, cut, lasts } = this.plan(i);
       const total = speed * rate;
+      const began = this.trace?.now();
       if (clip.shapedFor !== total) {
         const shaped = Sound.stretch(clip.samples, clip.rate, total);
         clip.buffer = context.createBuffer(1, shaped.length, clip.rate);
         clip.buffer.copyToChannel(shaped, 0);
         clip.shapedFor = total;
       }
+      const fit_ms = this.trace?.now() - began;
       const node = context.createBufferSource();
       const gain = context.createGain();
       node.buffer = clip.buffer;
@@ -233,7 +282,8 @@
         this.cut.add(i);
       }
       this.quiet.set(i, this.quietFor(i, lasts));
-      this.booked.set(i, { node, gain, heard: at + this.delay(), until, into, checked: into > 0 });
+      const note = this.trace?.scheduled(this.units[i], clip, { into, cut, speed: total, fit_ms, wait_ms: wait * 1000, rate });
+      this.booked.set(i, { node, gain, heard: at + this.delay(), until, into, checked: into > 0, note });
     }
 
     // Measures each line as it starts, and rebooks everything if the video and the sound drift apart.
@@ -250,6 +300,7 @@
         if (!sound.checked) {
           sound.checked = true;
           this.started.set(i, Math.round(off * 1000));
+          this.trace?.heard(this.units[i], sound.note, "started", (off * 1000) / rate);
         } else if (Math.abs(off) > 0.35 && now < sound.until) {
           return this.restart();
         }

@@ -17,7 +17,7 @@
     },
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["lib/captions.js", "lib/audio.js", "lib/dubber.js", "content.js"],
+      "js": ["lib/captions.js", "lib/audio.js", "lib/trace.js", "lib/dubber.js", "content.js"],
       "run_at": "document_idle"
     }
   ]
