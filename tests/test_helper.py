@@ -11,6 +11,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "helper")]
@@ -26,8 +27,11 @@ class HelperTest(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.data = Path(self.temp.name)
         self.sarvam = fake_sarvam.start()
+        self.addCleanup(setattr, helper, "API", helper.API)
+        self.addCleanup(setattr, helper, "CONFIG", helper.CONFIG)
         helper.API = f"http://127.0.0.1:{self.sarvam.server_address[1]}"
         helper.CONFIG = self.data / "config.json"
+        helper.CONFIG.write_text(json.dumps({"provider": "sarvam"}))
         self.open()
 
     def open(self, key="test-key"):
@@ -43,6 +47,8 @@ class HelperTest(unittest.TestCase):
         self.temp.cleanup()
 
     def ask(self, path, body=None, token="secret", **headers):
+        if path in ("/cast", "/clip", "/cast/edit") and isinstance(body, dict):
+            body = {"provider": "sarvam", **body}
         request = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}",
                                          json.dumps(body).encode() if body is not None else None)
         for name, value in {"X-Mimicast-Token": token, **headers}.items():
@@ -183,15 +189,38 @@ class HelperTest(unittest.TestCase):
         self.assertIn("speaker not valid", json.loads(body)["error"])
         self.assertEqual(len(self.sarvam.calls), 3)
 
+    def test_switch_to_local_stops_a_queued_cloud_retry(self):
+        self.sarvam.failures = [(429, "busy")]
+        def switch(delay):
+            if delay > 0:  # the fake server also sleeps for zero seconds
+                helper.save_config({"provider": "local"})
+        with patch.object(helper.time, "sleep", side_effect=switch):
+            self.assertEqual(self.line()[0], 409)
+        self.assertEqual(len(self.sarvam.calls), 1)
+        self.assertEqual(self.server.studio.pending, 0)
+
+    def test_cast_corrections_are_isolated_across_providers(self):
+        from test_local import installed
+        self.server.local_casts.speech = self.server.studio.local = installed()
+        cloud = self.cast()
+        self.ask("/settings", {"provider": "local"})
+        local = self.cast(provider="local")
+        self.assertNotEqual(local["characters"], cloud["characters"])
+        self.ask("/cast/edit", {"video": "abc", "provider": "local", "who": "u1", "line": 0})
+        self.ask("/settings", {"provider": "sarvam"})
+        self.assertEqual(self.cast(), cloud)
+        self.ask("/settings", {"provider": "local"})
+        self.assertEqual(self.cast(provider="local")["lines"]["0"][0], "u1")
+
     def test_daily_limit(self):
-        helper.CONFIG.write_text(json.dumps({"daily_character_limit": 20}))
+        helper.CONFIG.write_text(json.dumps({"provider": "sarvam", "daily_character_limit": 20}))
         self.assertEqual(self.line("Twelve chars")[0], 200)
         self.assertEqual(self.line("Twelve more!")[0], 429)
         self.assertEqual(self.line("Twelve chars")[0], 200)
         self.assertEqual(len(self.sarvam.calls), 1)
 
     def test_a_failed_line_does_not_use_up_the_limit(self):
-        helper.CONFIG.write_text(json.dumps({"daily_character_limit": 20}))
+        helper.CONFIG.write_text(json.dumps({"provider": "sarvam", "daily_character_limit": 20}))
         self.sarvam.failures = [(400, "no")]
         self.line("Twelve chars")
         self.assertEqual(self.line("Twelve chars")[0], 200)
@@ -204,7 +233,7 @@ class HelperTest(unittest.TestCase):
             if view.get("state") != "working" or not wait:
                 break
             time.sleep(0.05)
-            view = json.loads(self.ask(f"/cast?video={video}")[2])
+            view = json.loads(self.ask(f"/cast?video={video}&provider=sarvam")[2])
         return view
 
     def test_casts_a_script_once_and_speaks_in_character(self):
@@ -257,7 +286,7 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(self.sarvam.chats[-1]["model"], "sarvam-105b-conversations")
 
     def test_no_casting_without_voices_for_the_language(self):
-        helper.CONFIG.write_text(json.dumps({"language_code": "hi-IN"}))
+        helper.CONFIG.write_text(json.dumps({"provider": "sarvam", "language_code": "hi-IN"}))
         self.assertIn("Casting needs English", self.cast()["error"])
         self.assertEqual(self.sarvam.chats, [])
 

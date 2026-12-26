@@ -30,12 +30,15 @@ def run():
         cleanup.callback(provider.shutdown)
         cleanup.enter_context(patch.object(helper, "API", f"http://127.0.0.1:{provider.server_port}"))
         cleanup.enter_context(patch.object(helper, "CONFIG", data / "config.json"))
+        helper.CONFIG.write_text(json.dumps({"provider": "sarvam"}))
         server = cleanup.enter_context(helper.make_server(0, "test-key", "local-test", data))
         cleanup.callback(server.studio.clips.db.close)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         cleanup.callback(server.shutdown)
 
         def send(path, body=None):
+            if body:
+                body = {**body, "provider": "sarvam"}
             req = Request(f"http://127.0.0.1:{server.server_port}" + path,
                           json.dumps(body).encode() if body else None,
                           {"X-Mimicast-Token": "local-test", "Content-Type": "application/json"})
@@ -55,7 +58,7 @@ def run():
                                   "trace": {"session_id": session}})
             while cast["state"] == "working" and time.monotonic() - started < 15:
                 time.sleep(.01)
-                cast = send("/cast?video=fixture")
+                cast = send("/cast?video=fixture&provider=sarvam")
             if cast["state"] != "done":
                 raise RuntimeError("Synthetic cast failed or timed out")
             calibration = sum(len(call["text"]) for call in provider.calls[speech_calls:])

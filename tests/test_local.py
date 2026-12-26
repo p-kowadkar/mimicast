@@ -1,15 +1,20 @@
 import io
+import json
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import wave
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent / "helper")]
 import fake_sarvam
+import helper
 import speech
 from local_cast import LocalCasts, label
 from timings import Timings
@@ -126,3 +131,133 @@ class CastTest(unittest.TestCase):
             with self.assertRaises(speech.SpeechError):
                 self.casts.edit({"video": "episode", "who": "0", **change})
         self.assertEqual(self.casts.view("episode"), view)
+
+
+class ProviderTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        data = Path(temp.name)
+        self.addCleanup(setattr, helper, "CONFIG", helper.CONFIG)
+        helper.CONFIG = data / "config.json"
+        self.local = installed()
+        self.local.speak = Mock(return_value=fake_sarvam.tone(.1, speech.RATE))
+        block = patch.object(helper, "call", side_effect=AssertionError("Unexpected cloud call"))
+        self.cloud = block.start()
+        self.addCleanup(block.stop)
+        self.addCleanup(self.cloud.assert_not_called)
+        self.server = helper.make_server(0, "", "paired", data, self.local)
+        self.addCleanup(self.server.studio.clips.db.close)
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, args=(.01,), daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.line = {"provider": "local", "video": "episode", "text": "Some dialogue.", "line": 0}
+
+    def ask(self, path, body=None, status=200, token="paired"):
+        conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        try:
+            conn.request("GET" if body is None else "POST", path,
+                         None if body is None else json.dumps(body), {"X-Mimicast-Token": token})
+            response = conn.getresponse()
+            data = response.read()
+            self.assertEqual(response.status, status, data[:120])
+            if response.getheader("Content-Type") == "audio/wav":
+                return data, response.getheader("X-Mimicast-Saved"), response.getheader("X-Mimicast-Trace")
+            return json.loads(data)
+        finally:
+            conn.close()
+
+    def test_fresh_local_replay_edits_and_trace(self):
+        self.ask("/clip", self.line, 401, token="wrong")
+        status = self.ask("/status")
+        self.assertEqual((status["provider"], status["key"], status["local_available"]), ("local", False, True))
+        self.assertEqual((status["language_code"], status["local_error"]), ("en-US", ""))
+        trace = {"session_id": "run", "cue_id": 0, "generation": 0, "revision": 0, "attempt": 0}
+        cast = self.ask("/cast", {**script("JANE: Some dialogue.", "FRED: Some more."), "provider": "local"})
+        self.assertEqual(self.ask("/cast?video=episode&provider=local"), cast)
+        self.assertEqual((cast["rupees"], cast["voices"]), (0, status["local_voices"]))
+        who = cast["lines"]["0"][0]
+        body = {**self.line, "who": who, "trace": trace}
+        audio, saved, stamp = self.ask("/clip", body)
+        self.assertEqual((audio[:4], saved, json.loads(stamp)), (b"RIFF", "0", trace))
+        self.assertEqual(self.ask("/clip", body)[1], "1")
+        voice = cast["voices"][-1]["id"]
+        self.ask("/cast/edit", {"video": "episode", "provider": "local", "who": who, "voice": voice})
+        self.assertEqual(self.ask("/clip", body)[1], "0")
+        self.assertEqual(self.local.speak.call_args[0][0]["speaker"], voice)
+        self.assertEqual(self.local.speak.call_count, 2)
+        events = json.dumps(self.ask("/trace"))
+        for private in ("JANE", "episode", "Some dialogue.", voice, "paired"):
+            self.assertNotIn(private, events)
+        status = self.ask("/status")
+        self.assertEqual((status["rupees_today"], status["chars"]), (0, 0))
+
+    def test_legacy_key_never_implies_consent_and_settings_stay_separate(self):
+        self.server.studio.key = "unused"
+        helper.CONFIG.write_text(json.dumps({"speaker": "original", "language_code": "hi-IN"}))
+        status = self.ask("/status")
+        self.assertEqual((status["provider"], status["key"], status["sarvam_language_code"]), ("local", True, "hi-IN"))
+        self.ask("/clip", self.line)
+        for invalid in ({"local_voice": "unknown"}, {"provider": "other"}, {"provider": "local", "speaker": "test"},
+                        {"provider": "sarvam", "local_voice": status["local_voice"]}):
+            self.ask("/settings", invalid, 400)
+        choice = status["local_voices"][1]["id"]
+        self.ask("/settings", {"provider": "local", "local_voice": choice})
+        self.assertEqual(self.ask("/clip", self.line)[1], "0")
+        cloud = self.ask("/settings", {"provider": "sarvam"})
+        self.assertEqual((cloud["speaker"], cloud["language_code"]), ("original", "hi-IN"))
+        self.assertEqual(self.ask("/settings", {"provider": "local"})["local_voice"], choice)
+        self.assertEqual(self.ask("/clip", self.line)[1], "1")
+
+    def test_stale_and_unspecified_requests_rejected_before_work(self):
+        self.server.studio.key = "unused"
+        for active, stale in (("local", "sarvam"), ("sarvam", "local")):
+            self.ask("/settings", {"provider": active})
+            for route in ("/clip", "/cast", "/cast/edit"):
+                self.ask(route, {"provider": stale}, 409)
+                self.ask(route, {}, 400)
+                self.ask(route, {"provider": "other"}, 400)
+            self.ask("/cast?video=episode&provider=" + stale, status=409)
+            self.ask("/cast?video=episode", status=400)
+        self.local.speak.assert_not_called()
+
+    def test_no_voices_and_runtime_failure_never_fall_back(self):
+        self.server.studio.key = "unused"
+        self.local.speak.side_effect = speech.SpeechError(503, "Local failure")
+        self.ask("/clip", self.line, 503)
+        self.assertEqual(self.ask("/status")["made"], 0)
+        self.local.speak.side_effect = None
+        self.assertEqual(self.ask("/clip", self.line)[1], "0")
+        self.local.voices = {}
+        self.local.error = "Install an English voice."
+        self.ask("/settings", {"provider": "sarvam"})
+        unavailable = self.ask("/settings", {"provider": "local"})
+        self.assertFalse(unavailable["local_available"])
+        self.assertIn("Install", unavailable["local_error"])
+        self.ask("/cast", {**script("Hi."), "provider": "local"}, 503)
+        self.ask("/clip", self.line, 503)
+
+    def test_local_render_is_shared_and_does_not_use_cloud_quota(self):
+        self.server.studio.key = "unused"
+        helper.CONFIG.write_text(json.dumps({"daily_character_limit": len(self.line["text"])}))
+        with ThreadPoolExecutor(5) as pool:
+            saved = list(pool.map(lambda i: self.ask("/clip", {**self.line, "line": i})[1], range(5)))
+        self.assertEqual(saved.count("0"), 1)
+        self.local.speak.assert_called_once()
+        self.ask("/settings", {"provider": "sarvam"})
+        with patch.object(helper, "speak", return_value=fake_sarvam.tone(.1, speech.RATE, 440)) as cloud:
+            line = {**self.line, "provider": "sarvam"}
+            self.assertEqual(self.ask("/clip", line)[1], "0")
+            self.assertEqual(self.ask("/clip", line)[1], "1")
+            self.ask("/clip", {**line, "text": "New line."}, 429)
+            cloud.assert_called_once()
+        self.assertEqual(self.server.studio.clips.chars_since(0), len(self.line["text"]))
+        self.ask("/settings", {"provider": "local"})
+        self.assertEqual(self.ask("/clip", self.line)[1], "1")
+
+    def test_switch_discards_an_in_flight_reply(self):
+        def change_provider(body):
+            self.ask("/settings", {"provider": "sarvam"})
+            return fake_sarvam.tone(.1, speech.RATE)
+        self.local.speak.side_effect = change_provider
+        self.ask("/clip", self.line, 409)

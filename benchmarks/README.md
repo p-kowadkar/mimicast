@@ -130,6 +130,13 @@ The cold and warm measurements start at the cast request and stop when the
 first clip response arrives. The separate reference uses the fixture's clock.
 Neither run measures audible playback, cuts or actual billing.
 
+On a Mac with two installed English voices, run `python3 benchmarks/local_watch.py`.
+It starts a helper on a free port with empty storage, no key and the Sarvam
+client blocked. Two labelled speakers say the same original sentence. The
+check requires distinct non-silent WAVs and an exact cache match on replay.
+Response times start at the cast request and end at the first WAV. The
+temporary files are removed on exit. Nothing is played through the speakers.
+
 For diagnostics, a client can add an optional `trace` object to `/clip` or
 `/cast` with opaque `session_id`, `generation`, `cue_id`, `revision` and
 `attempt`. Cast defaults to cue `cast`. Include `media_ms`, `cue_start_ms`,
