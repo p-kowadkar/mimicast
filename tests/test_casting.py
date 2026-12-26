@@ -20,6 +20,18 @@ HEARD = {v: 100 + 6 * i if casting.KNOWN.get(v.partition("_en_")[0]) == "M" else
          for i, v in enumerate(casting.V4_ENGLISH)}
 
 
+class Alignment(unittest.TestCase):
+    def test_nested_overlaps_and_input_order(self):
+        lines = [line(0, 5), line(1, 0), line(2, 13)]
+        original = [line(0, 0, "long", 10), line(1, 1, "short"), line(2, 3, "touching"),
+                    line(3, 5, "overlap"), line(4, 6.5, "only a quarter")]
+        self.assertEqual(casting.align(lines, original),
+                         {0: ["long", "overlap"], 1: ["long", "short"], 2: []})
+        self.assertEqual(casting.align(lines, original[::-1]),
+                         {0: ["overlap", "long"], 1: ["short", "long"], 2: []})
+        self.assertEqual(casting.align(lines, []), {0: [], 1: [], 2: []})
+
+
 class Voices(unittest.TestCase):
     def setUp(self):
         self.voices = casting.roster("v4-en", HEARD)

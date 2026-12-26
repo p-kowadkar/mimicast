@@ -6,7 +6,9 @@ main characters never share a voice.
 """
 import json
 import re
+from bisect import bisect_left, bisect_right
 from concurrent.futures import ThreadPoolExecutor
+from itertools import accumulate
 
 CHUNK = 50        # lines labelled per request
 AROUND = 8        # lines of context shown on each side of a chunk
@@ -160,10 +162,17 @@ LABEL = re.compile(r"[（(\[【]\s*([^）)\]】]{1,24}?)\s*[）)\]】]")
 
 def align(lines, original):
     """For each dubbed line, the original captions heard under it."""
+    # A long caption may still be playing after several shorter ones have ended.
+    ends = list(accumulate((cue["end"] for cue in original), max))
+    starts = [cue["start"] for cue in original]
+    ordered = starts == sorted(starts)
     under = {}
     for line in lines:
         heard = []
-        for cue in original:
+        first = bisect_right(ends, line["start"])
+        last = bisect_left(starts, line["end"]) if ordered else len(original)
+        for index in range(first, last):
+            cue = original[index]
             shared = min(line["end"], cue["end"]) - max(line["start"], cue["start"])
             if shared > 0.25 * min(line["end"] - line["start"], cue["end"] - cue["start"]) and shared > 0:
                 heard.append(cue["text"])
