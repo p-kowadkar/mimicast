@@ -1,0 +1,110 @@
+"""Local casting uses explicit caption labels and the viewer's corrections only."""
+import hashlib
+import json
+import re
+from collections import Counter
+
+import casting
+from cast_store import CastFiles
+from speech import SpeechError
+
+
+def label(text):
+    text = re.sub(r"^(?:(?:>>|[-–])\s*)?", "", text.strip())
+    match = casting.LABEL.match(text) or re.match(r"([^:：\n]{1,25})[:：]\s*", text)
+    if not match or not text[match.end():].strip():
+        return ""
+    name = " ".join(match[1].split())
+    if (not re.fullmatch(r"[^\W\d_][\w .’'-]*", name) or len(name.split()) > 3
+            or name.casefold() in {"music", "applause", "laughter", "sighs", "laughs", "gasps", "screams"}):
+        return ""
+    # Avoid treating stage directions like [door opens] as names.
+    return name if name.isupper() or name.istitle() or name.lower() == name.upper() else ""
+
+
+def from_captions(body):
+    lines, original = body["lines"], body["original"]
+    under = casting.align(lines, original) if original else {}
+    speakers, names, parts = {}, {}, {}
+    for line in lines:
+        heard = under.get(line["index"], [])
+        name = label(line["text"])
+        if not name and len(heard) == 1:
+            name = label(heard[0])
+        if name:
+            who = speakers.setdefault(name.casefold(), str(len(speakers) + 1))
+            names.setdefault(who, name)
+        else:
+            who = "0"
+            names[who] = "Unlabelled"
+        parts[str(line["index"])] = [who, "neutral"]
+    return {"names": names, "lines": parts, "voices": {}, "series": body["title"]}
+
+
+class LocalCasts(CastFiles):
+    def __init__(self, folder, speech, config):
+        super().__init__(folder / "local")
+        self.speech, self.config = speech, config
+
+    def begin(self, body, trace):
+        video = body["video"]
+        mark = hashlib.sha256(json.dumps([body["lines"], body["original"]], sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            self.speech.require(self.config()["local_voice"])
+            cast = self.saved(video)
+            hit = bool(cast and cast["mark"] == mark)
+            # Re-reading the same labels is deterministic. Keep edits even on a recast.
+            if not hit:
+                trace.mark("labels_start")
+                cast = {**from_captions(body), "mark": mark}
+                self.store(self.path(video), cast)
+            result = self.render(cast)
+            trace.mark("ready", hit=hit, calls=0)
+            return result
+
+    def render(self, cast):
+        default = self.speech.require(self.config()["local_voice"])
+        choices = [default] + [key for key in self.speech.voices if key != default]
+        count = Counter(who for who, _ in cast["lines"].values())
+        names = dict(cast["names"])
+        # Offer one empty slot so even a completely unlabelled show can be corrected.
+        if len(names) < 9 and all(count[who] for who in names):
+            names[f"u{len(names)}"] = f"Speaker {len(names) + 1}"
+        people = []
+        for i, (who, name) in enumerate(sorted(names.items(), key=lambda pair: pair[0] != "0")):
+            voice = cast["voices"].get(who, choices[i % len(choices)])
+            people.append({"id": who, "name": name, "voice": voice, "lines": count[who]})
+        return {"state": "done", "series": cast["series"], "characters": people, "lines": cast["lines"],
+                "voices": self.speech.status(default)["local_voices"], "rupees": 0}
+
+    def view(self, video):
+        with self.lock:
+            cast = self.saved(video)
+            return self.render(cast) if cast else {"state": "none"}
+
+    def edit(self, body):
+        video, who = body.get("video"), body.get("who")
+        with self.lock:
+            cast = self.saved(video) if isinstance(video, str) else None
+            people = self.render(cast)["characters"] if cast else []
+            person = next((p for p in people if p["id"] == who), None)
+            if not person:
+                raise SpeechError(400, "I don't know that character.")
+            cast["names"][who] = person["name"]
+            if "voice" in body:
+                voice = body["voice"]
+                if not isinstance(voice, str) or voice not in self.speech.voices:
+                    raise SpeechError(400, "Choose an installed local voice.")
+                cast["voices"][who] = voice
+            elif type(body.get("line")) is int and str(body["line"]) in cast["lines"]:
+                cast["lines"][str(body["line"])][0] = who
+            else:
+                raise SpeechError(400, "Choose a line in this script.")
+            self.store(self.path(video), cast)
+            return self.render(cast)
+
+    def part(self, video, who):
+        person = next((p for p in self.view(video).get("characters", []) if p["id"] == who), None)
+        if not person:
+            raise SpeechError(400, "Cast this video again to choose a local speaker.")
+        return {"speaker": person["voice"]}

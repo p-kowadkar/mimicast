@@ -34,6 +34,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import casting  # noqa: E402
+from cast_store import CastFiles  # noqa: E402
+from speech import SpeechError  # noqa: E402
 from timings import Timings  # noqa: E402
 
 VERSION = "0.2.1"
@@ -48,14 +50,6 @@ MAX_LINES = 3_000
 MAX_TEXT = 1_000
 # What the extension may change. The key and the token are not on this list.
 EDITABLE = ("model", "speaker", "language_code")
-
-
-class SpeechError(Exception):
-    """Something the viewer should read. `status` is the HTTP code sent to the extension."""
-
-    def __init__(self, status, message):
-        super().__init__(message)
-        self.status = status
 
 
 # ---- settings and secrets ----------------------------------------------------------------
@@ -334,34 +328,14 @@ class Studio:
                 **{name: config[name] for name in EDITABLE}}
 
 
-class Casts:
-    """Who's who, per video, and the voices locked for each series. Plain JSON files in helper/data."""
+class Casts(CastFiles):
+    """Sarvam casts and the voices locked for each series."""
 
     def __init__(self, folder, studio):
-        self.videos, self.series_file, self.pitches = folder / "casts", folder / "series.json", folder / "voices.json"
-        self.videos.mkdir(parents=True, exist_ok=True)
+        super().__init__(folder)
+        self.series_file, self.pitches = folder / "series.json", folder / "voices.json"
         self.studio = studio
-        self.lock = threading.RLock()
         self.jobs = {}  # video -> { state, step, error }
-
-    @staticmethod
-    def load(path, default):
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return default
-
-    @staticmethod
-    def store(path, value):
-        part = path.with_suffix(".part")
-        part.write_text(json.dumps(value, ensure_ascii=False, indent=1), encoding="utf-8")
-        part.replace(path)
-
-    def path(self, video):
-        return self.videos / f"{hashlib.sha256(video.encode()).hexdigest()[:12]}.json"
-
-    def saved(self, video):
-        return self.load(self.path(video), None)
 
     # -- the job --
 

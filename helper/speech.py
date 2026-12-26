@@ -1,0 +1,109 @@
+"""On-device English speech. Only installed voices are passed to the system synthesizer."""
+import io
+import re
+import subprocess
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+SAY = "/usr/bin/say"
+RATE = 24000
+PREFERRED = ("Samantha", "Karen", "Daniel", "Rishi", "Moira", "Tessa", "Aman", "Tara")
+EFFECTS = {"Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Good News",
+           "Jester", "Junior", "Organ", "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox"}
+
+
+class SpeechError(Exception):
+    """Something the viewer should read. The status is the HTTP code for the extension."""
+
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+
+def english_voices(listing):
+    voices = {}
+    for row in listing.splitlines():
+        match = re.fullmatch(r"(.+?)\s+en_([A-Z]{2})\s*", row.partition("#")[0].strip())
+        if not match:
+            continue
+        name, region = match.groups()
+        short = name.partition(" (")[0]
+        if short in EFFECTS:
+            continue
+        ident = "mac-" + re.sub(r"[^\w-]+", "-", short.lower()) + "-" + region.lower()
+        voices[ident] = (short, region, name)
+    def rank(ident):
+        short = voices[ident][0]
+        return (PREFERRED.index(short) if short in PREFERRED else len(PREFERRED), ident)
+    return {key: voices[key] for key in sorted(voices, key=rank)}
+
+
+def check_wav(audio):
+    try:
+        with wave.open(io.BytesIO(audio), "rb") as wav:
+            if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, RATE):
+                size = wav.getnframes()
+                if 0 < size <= 180 * RATE:
+                    samples = wav.readframes(size)
+                    if len(samples) == size * 2 and any(samples):
+                        return
+    except (wave.Error, EOFError):
+        pass
+    raise SpeechError(503, "The local voice returned silent or invalid audio. Choose another voice.")
+
+
+class MacSpeech:
+    def __init__(self):
+        self.voices = {}
+        self.error = ""
+        if sys.platform != "darwin":
+            self.error = "Local speech currently requires macOS with an installed English voice."
+            return
+        try:
+            result = subprocess.run([SAY, "-v", "?"], capture_output=True, timeout=8, check=True)
+            self.voices = english_voices(result.stdout.decode("utf-8", errors="replace"))
+        except (OSError, subprocess.SubprocessError):
+            self.error = "Couldn't list local voices. Check macOS speech settings and restart the helper."
+            return
+        if not self.voices:
+            self.error = "Install an English voice in macOS speech settings and restart the helper."
+
+    def status(self, selected):
+        selected = selected or next(iter(self.voices), "")
+        error = self.error
+        if not error and selected not in self.voices:
+            error = "The saved local voice is missing. Choose an installed English voice."
+        choices = [{"id": key, "name": f"{short} ({region})"}
+                   for key, (short, region, _) in self.voices.items()]
+        return {"local_available": not error, "local_error": error,
+                "local_voice": selected, "local_voices": choices}
+
+    def require(self, selected):
+        status = self.status(selected)
+        if status["local_error"]:
+            raise SpeechError(503, status["local_error"])
+        return status["local_voice"]
+
+    def request(self, text, voice):
+        # Captions are untrusted. Keep speech commands out of the synthesizer and its cache.
+        text = re.sub(r"\[\[.*?\]\]", " ", text, flags=re.S).translate(str.maketrans("[]\0", "   ")).strip()
+        if not text:
+            raise SpeechError(400, "There is no dialogue to speak.")
+        return {"provider": "local", "model": "macos-say-v1", "language_code": "en-US",
+                "speaker": self.require(voice), "text": text, "speech_sample_rate": RATE}
+
+    def speak(self, body):
+        name = self.voices[body["speaker"]][2]
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / "line.wav"
+                subprocess.run([SAY, "-v", name, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
+                                "-o", str(output)], input=body["text"].encode(), timeout=30, check=True,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                audio = output.read_bytes()
+        except (OSError, subprocess.SubprocessError):
+            raise SpeechError(503, "Local speech failed. Check the installed voice or choose another.") from None
+        check_wav(audio)
+        return audio
