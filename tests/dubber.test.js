@@ -268,3 +268,19 @@ test("pausing and seeking into an exchange resume both voices from the right off
   assert.deepEqual(s.asks, [0, 1]);
   assert.equal(s.dubber.report().missed, 0);
 });
+
+test("a cast edit lets an active voice finish and replaces only affected bookings", async () => {
+  const s = stage({ lines: [[2, "One", 1], [3.4, "Two", 1], [3.4, "Three", 2]] });
+  s.dubber.start();
+  await s.run(2.25);
+  const [active, future, other] = s.sounds;
+  const end = active.to;
+  s.dubber.recast((unit) => unit.who === 1);
+  await s.run(3);
+  assert.equal(active.to, end);
+  assert.equal(future.to, future.from);
+  assert.ok(other.to > other.from);
+  assert.deepEqual(s.asks, [0, 1, 2, 1]);
+  assert.equal(s.sounds.length, 4);
+  assert.equal(s.dubber.report().spoken, 3);
+});

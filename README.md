@@ -15,6 +15,8 @@ I'm building this for the Sarvam Year-End Hackathon, mostly because I want to wa
 
 ## Set it up on macOS
 
+Already using Mimicast? To pick up 0.2.1, restart the helper, reload the unpacked extension and refresh open YouTube tabs. Your existing settings and saved clips stay in place.
+
 You need Chrome (keep it up to date), Python 3.9 or newer, and your own Sarvam API key. There is nothing to install.
 
 **1. Get the code and add your key**
@@ -54,7 +56,7 @@ The original goes silent under each spoken line and comes back in the longer gap
 
 ## Check the timing
 
-**Copy report** gives the start offset for each line in video time. At 1.5x, for example, a 150 ms offset on the video clock represents 100 ms of waiting.
+**Copy report** lists caption positions in video time and start offsets in elapsed milliseconds. At 1.5x, a 150 ms offset on the video clock counts as 100 ms of waiting. The panel uses the same measure for its 200 ms on-time threshold.
 
 **Copy timings** copies a JSON summary and recent events for the current watch. It tracks startup, cache hits, missed lines, cuts and seeks. It leaves out dialogue, audio, names, video IDs and credentials. Starts are estimates from the browser's clocks. Check by ear to confirm what reached the speakers.
 
@@ -64,11 +66,11 @@ For the [local timing checks](benchmarks/README.md#first-watch-helper-timing), y
 
 It guesses who's speaking from the script alone, so some lines will come out in the wrong voice.
 
-- **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. An already-played line can keep its old voice on rewind. Restart the dub to pick up the saved correction.
-- **Wrong voice for a character:** open **Cast** in the panel and pick another. Lines still to come change at once.
+- **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. Rewind to before the line to hear the correction.
+- **Wrong voice for a character:** open **Cast** in the panel and pick another. A line already playing finishes in its original voice. Upcoming and replayed lines use the new voice.
 - **Start over:** press **Cast again**. Voices you picked stay with the series, but corrected lines are guessed again.
 
-The same show keeps its voices from one video to the next.
+The same show keeps its voices from one video to the next. When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
 
 ## Settings
 
@@ -107,7 +109,6 @@ The dub language also picks the caption track. There's no translation yet, so a 
 - Act like a real performer. The moods are a nudge, not a performance
 - Other sites. It's YouTube only for now, and it doesn't touch copy-protected video
 - Good automatic captions. They arrive in fragments, so expect a choppy dub
-- Separate two speakers whose captions start less than 150 ms apart. Their words currently share the first speaker's voice
 
 ## Run the tests
 

@@ -203,6 +203,7 @@ test("dubs a page: every line in hand first, each on time, the original lowered,
   const rows = () => [...page.panel().querySelectorAll(".who")];
   assert.deepEqual(rows().slice(0, 2).map((r) => r.children[1].textContent.split(" ")[0]), ["Akane", "Uyagawa"]);
   const select = rows()[1].querySelector("select");
+  const changed = sent.find((m) => m.type === "clip" && m.body.who === rows()[1].dataset.who).body;
   assert.equal(page.panel().querySelectorAll("optgroup").length % 2, 0);
   select.value = "rustom_en_suspense";
   select.dispatchEvent(new page.window.Event("change"));
@@ -211,6 +212,18 @@ test("dubs a page: every line in hand first, each on time, the original lowered,
   const before = rows().map((r) => r.children[1].textContent).join();
   page.window.dispatchEvent(new page.window.KeyboardEvent("keydown", { code: "Digit3", altKey: true }));
   await until(() => rows().map((r) => r.children[1].textContent).join() !== before, 3000, "the corrected line");
+
+  // Rewind to a line already heard before the voice swap.
+  assert.ok(changed.line === 0 || changed.line === 1);
+  page.element.dispatchEvent(new page.window.Event("seeking"));
+  page.element.currentTime = 0;
+  page.element.dispatchEvent(new page.window.Event("seeked"));
+  await until(() => page.element.currentTime > 1.9 + 2 * changed.line, 6000, "the replay");
+  const replay = JSON.parse(await page.timings());
+  const starts = replay.events.filter((e) => e.event === "started" && e.cue_id === String(changed.line));
+  assert.deepEqual(starts.map((e) => [e.generation, e.revision]), [[0, 0], [1, 1]]);
+  assert.equal(replay.summary.cues.stale_starts, 0);
+  assert.equal(spokenBy(`Someone took it, line ${changed.line + 1}`).speaker, "rustom_en_suspense");
 });
 
 test("carries on in one voice when casting fails", async (t) => {

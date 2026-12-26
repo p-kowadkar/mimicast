@@ -36,7 +36,7 @@ sys.path.insert(0, str(HERE))
 import casting  # noqa: E402
 from timings import Timings  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 DATA = Path(os.environ.get("MIMICAST_DATA") or HERE / "data")
 CONFIG = Path(os.environ.get("MIMICAST_CONFIG") or HERE / "config.json")
 EXAMPLE = HERE / "config.example.json"

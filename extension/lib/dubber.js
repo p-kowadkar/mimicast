@@ -116,12 +116,16 @@
       }
     }
 
+    cancel(i) {
+      const { node } = this.booked.get(i);
+      try { node.stop(); } catch { /* already over */ }
+      node.disconnect();
+      this.booked.delete(i);
+      this.quiet.delete(i);
+    }
+
     clear() {
-      for (const { node } of this.booked.values()) {
-        try { node.stop(); } catch { /* already over */ }
-        node.disconnect();
-      }
-      this.booked.clear();
+      for (const i of this.booked.keys()) this.cancel(i);
       this.waiting.clear();
       this.quiet.clear();
     }
@@ -160,6 +164,8 @@
       }
       for (let i = this.firstFrom(now); i < this.units.length && this.loading < this.set.parallel; i++) {
         if (this.units[i].start > now + this.set.ahead) break;
+        // A correction to a line already spoken only needs fresh audio on replay.
+        if (!this.joining && i < this.next && !this.waiting.has(i)) continue;
         const clip = this.clips.get(i);
         if (clip && (clip.state !== "failed" || clip.tries > this.set.retries || clock < clip.after)) continue;
         this.fetch(i, clip?.tries || 0);
@@ -188,26 +194,28 @@
         if (!kept || !this.running) trace?.ended("discarded", stamp, kept ? "stopped" : "corrected");
       } catch (problem) {
         trace?.ended("failed", stamp);
-        put({ state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
-        if (this.running) this.onProblem(problem, this.units[i]);
+        const kept = put({ state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
+        if (kept && this.running) this.onProblem(problem, this.units[i]);
       } finally {
         this.loading--;
       }
     }
 
-    // Someone's voice or a line's speaker changed: fetch the lines still to come again.
+    // Invalidate every affected clip, including old requests still in flight.
+    // A source that has started owns its buffer and can finish uninterrupted.
     recast(change) {
-      const now = this.video.currentTime;
-      let playing = false;
+      this.check(); // account for any starts since the last tick before changing revisions
       this.units.forEach((unit, i) => {
         if (!change(unit)) return;
         unit.revision++;
         this.trace?.corrected(unit);
-        if (unit.start < now) return;
-        playing ||= this.booked.has(i);
         this.clips.delete(i);
+        const sound = this.booked.get(i);
+        if (sound && !sound.checked) {
+          this.cancel(i);
+          this.waiting.add(i);
+        }
       });
-      if (playing) this.restart();
     }
 
     current() {
@@ -311,8 +319,9 @@
         }
         if (!sound.checked) {
           sound.checked = true;
-          this.started.set(i, Math.round(off * 1000));
-          this.trace?.heard(this.units[i], sound.note, "started", (off * 1000) / rate);
+          const lateMs = (off * 1000) / rate;
+          this.started.set(i, Math.round(lateMs));
+          this.trace?.heard(this.units[i], sound.note, "started", lateMs);
         } else if (Math.abs(off) > 0.35 && now < sound.until) {
           return this.restart();
         }

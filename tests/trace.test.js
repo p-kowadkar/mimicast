@@ -120,10 +120,12 @@ for (const [where, cases] of Object.entries(suites)) {
 test("keeps the time each request had left, and none while paused", async () => {
   const s = await replay(OURS[2]);
   assert.deepEqual(s.stamps[0], { session_id: "test", generation: 0, cue_id: "G", revision: 0, attempt: 0, media_ms: 0, cue_start_ms: 1500, rate: 1.5, budget_ms: 1000 });
-  // 100 ms late in real time, plus up to one 50 ms tick and the 20 ms output delay. The panel's figure is in video time.
+  // 100 ms late in real time, plus up to one 50 ms tick and the 20 ms output delay.
   const [late] = s.trace.late;
   assert.ok(late >= 120 && late <= 171, `${late}`);
-  assert.ok(Math.abs(s.dubber.report().worst - late * 1.5) <= 1, `${s.dubber.report().worst}`);
+  assert.equal(s.dubber.report().worst, Math.round(late));
+  assert.equal(s.dubber.report().detail[0].ms, Math.round(late));
+  assert.equal(s.dubber.report().onTime, 1);
   const still = stage({ lines: [{ start: 5 }] });
   still.video.paused = true;
   still.dubber.start();
@@ -170,15 +172,50 @@ test("a voice changed while its clip is on the way: the old one is thrown out", 
   assert.deepEqual([s.sounds.length, s.trace.summary().cues.stale_starts], [1, 0]);
 });
 
-test("going back after a voice change plays the new voice", { todo: "clips of lines already past keep the old voice" }, async () => {
-  const s = stage({ lines: [{ start: 2 }, { start: 20 }] });
+test("going back after a voice change plays the new voice", async () => {
+  const voices = [];
+  const s = stage({ lines: [{ start: 2, who: "a" }, { start: 20, who: "b" }],
+    arrives: (line) => { voices.push(line.who); return 0; } });
   s.dubber.start();
   await s.run(6);
+  s.dubber.units[0].who = "b";
   s.dubber.recast((unit) => unit.index === 0);
+  await s.run(1);
+  assert.deepEqual(s.asks, [0, 1]);
   s.jump(1);
   await s.run(3);
+  assert.deepEqual(voices, ["a", "b", "b"]);
+  assert.deepEqual(s.stamps.map((stamp) => stamp.revision), [0, 0, 1]);
+  assert.deepEqual(s.trace.events.filter((e) => e.event === "started").map((e) => e.revision), [0, 1]);
   assert.equal(s.trace.summary().cues.started, 2);
   assert.equal(s.trace.summary().cues.stale_starts, 0);
+});
+
+test("a correction after a missed deadline invalidates an outstanding request", async () => {
+  const s = stage({ lines: [{ start: 2 }], arrives: (_, attempt) => attempt ? 0 : 5 });
+  s.dubber.start();
+  await s.run(4);
+  s.dubber.recast(() => true);
+  s.jump(1);
+  await s.run(4);
+  assert.deepEqual(s.named("discarded"), ["0"]);
+  assert.equal(s.dubber.clips.get(0).revision, 1);
+  assert.deepEqual(s.named("started"), ["0"]);
+  assert.equal(s.trace.summary().cues.stale_starts, 0);
+});
+
+test("reported offsets keep the wall-clock units of each start when playback speed changes", async () => {
+  const s = stage({ lines: [{ start: 1 }, { start: 5 }], arrives: (line) => line.index ? 4.85 : 2.1 });
+  s.video.playbackRate = 0.5;
+  s.dubber.start();
+  await s.run(3);
+  s.video.playbackRate = 2;
+  s.video.fire("ratechange");
+  await s.run(3);
+  const report = s.dubber.report();
+  assert.equal(report.spoken, 2);
+  assert.deepEqual(report.detail.map((d) => Math.abs(d.ms)), s.trace.late.map(Math.round));
+  assert.ok(report.detail[0].ms >= 120 && report.detail[0].ms <= 171);
 });
 
 test("a retry is a new attempt at the same line", async () => {
