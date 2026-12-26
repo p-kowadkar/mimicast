@@ -1,4 +1,5 @@
 import json
+import io
 import os
 import sys
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -101,8 +103,10 @@ class HelperTest(unittest.TestCase):
                       {"session_id": "demo", "cue_id": "A", "attempt": True}):
             self.assertEqual(self.line(trace=trace)[0], 200)
         self.assertFalse(self.events())
-        self.sarvam.failures = [(400, "invalid request")]
-        self.assertEqual(self.line("Another line.", trace={"session_id": "demo", "cue_id": 0})[0], 502)
+        self.sarvam.failures = [(400, "provider echoed sensitive words")]
+        with redirect_stdout(io.StringIO()) as log:
+            self.assertEqual(self.line("Another line.", trace={"session_id": "demo", "cue_id": 0})[0], 502)
+        self.assertNotIn("sensitive words", log.getvalue() + json.dumps(self.events()))
         self.assertEqual([e["event"] for e in self.events() if e["event"] in ("ready", "failed")], ["failed"])
 
     def test_cast_trace_covers_async_work_and_replay(self):

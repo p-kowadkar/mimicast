@@ -426,7 +426,7 @@ class Casts:
             print(f"  cast: reading the script cost about Rs {sum(spent):.2f}", flush=True)
         except Exception as e:  # the dub goes on in one voice, so say why and stop
             trace.mark("failed")
-            print(f"  cast failed: {type(e).__name__}: {e}", flush=True)
+            print(f"  cast failed: {type(e).__name__}", flush=True)
             with self.lock:
                 self.jobs[video] = {"state": "failed", "error": str(e)[:300]}
 
@@ -454,7 +454,7 @@ class Casts:
                 audio, _ = self.studio.clip(casting.SAMPLE, "voices", 0, body)
                 return group, measure(audio)
             except (SpeechError, wave.Error, EOFError) as e:
-                print(f"  couldn't listen to {group[0]}: {e}", flush=True)
+                print(f"  voice calibration failed: {type(e).__name__}", flush=True)
                 return group, None
 
         with ThreadPoolExecutor(4) as pool:
@@ -624,7 +624,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.trace:
                 self.trace.mark("failed", status=e.status)
             if e.status not in (401, 403):
-                print(f"  problem: {e}", flush=True)
+                print(f"  request failed: HTTP {e.status}", flush=True)
             self.close_connection = True
             self.answer(e.status, {"error": str(e)})
         except (BrokenPipeError, ConnectionResetError):
@@ -632,7 +632,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:  # keep serving; one bad line shouldn't end the dub
             if self.trace:
                 self.trace.mark("failed", status=500)
-            print(f"  unexpected: {type(e).__name__}: {e}", flush=True)
+            print(f"  unexpected: {type(e).__name__}", flush=True)
             self.close_connection = True
             self.answer(500, {"error": f"The helper hit an unexpected {type(e).__name__}."})
 
