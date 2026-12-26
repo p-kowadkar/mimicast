@@ -24,21 +24,29 @@
     retries: 2,
   };
 
-  // Captions that share a start time are spoken as one, because they can't both start on time.
+  // Combine fragments of one voice. Different speakers can start together.
+  const TOGETHER = 0.15;
   function group(lines) {
     const units = [];
+    const bySpeaker = new Map();
     for (const line of lines) {
       if (!line.text) continue;
-      const last = units[units.length - 1];
-      if (last && line.start - last.start < 0.15) {
+      const last = bySpeaker.get(line.who);
+      if (last && line.start < last.start + TOGETHER) {
         last.text += ` ${line.text}`;
         last.end = Math.max(last.end, line.end);
         last.merged.push({ index: line.index, who: line.who });
       } else {
         units.push({ index: line.index, start: line.start, end: line.end, text: line.text, who: line.who, mood: line.mood, revision: 0, merged: [] });
+        bySpeaker.set(line.who, units.at(-1));
       }
     }
-    units.forEach((unit, i) => { unit.room = (units[i + 1]?.start ?? Infinity) - unit.start; });
+    // Fit each voice up to the next separate start, never the simultaneous voice.
+    let next = 0;
+    for (const unit of units) {
+      while (next < units.length && units[next].start < unit.start + TOGETHER) next++;
+      unit.room = (units[next]?.start ?? Infinity) - unit.start;
+    }
     return units;
   }
 
@@ -50,6 +58,7 @@
       this.booked = new Map();   // unit position -> { node, gain, at, until, checked }
       this.quiet = new Map();    // unit position -> { from, to } in video time
       this.next = 0;
+      this.waiting = new Set();  // lines within booking range, each with its own deadline
       this.joining = true;       // true right after a start, pause or jump
       this.running = false;
       this.loading = 0;
@@ -113,6 +122,7 @@
         node.disconnect();
       }
       this.booked.clear();
+      this.waiting.clear();
       this.quiet.clear();
     }
 
@@ -228,9 +238,9 @@
         this.joining = false;
         this.next = this.firstFrom(now);
         this.trace?.join(this.units.slice(0, this.next), now);
-        const unit = this.units[this.next];
-        // Landed inside a line: pick it up where the video is, or leave that line to the original.
-        if (unit && unit.start < now - 0.05) {
+        // A pause or seek can land inside more than one voice.
+        while (this.units[this.next]?.start < now - 0.05) {
+          const unit = this.units[this.next];
           const ready = this.clips.get(this.next)?.state === "ready";
           const into = now - unit.start;
           if (ready && this.plan(this.next).lasts - into > 0.3) this.play(this.next, 0, into, rate);
@@ -238,17 +248,19 @@
           this.next++;
         }
       }
-      while (this.next < this.units.length) {
-        const wait = (this.units[this.next].start - video.currentTime) / rate;
-        if (wait > set.lead) break;
-        const clip = this.clips.get(this.next);
-        if (clip?.state === "ready" && wait > -set.grace) this.play(this.next, Math.max(0, wait), 0, rate);
-        else if (wait > -set.grace) break; // still coming
+      while (this.next < this.units.length && (this.units[this.next].start - now) / rate <= set.lead) {
+        this.waiting.add(this.next++);
+      }
+      for (const i of this.waiting) {
+        const wait = (this.units[i].start - now) / rate;
+        const clip = this.clips.get(i);
+        if (clip?.state === "ready" && wait > -set.grace) this.play(i, Math.max(0, wait), 0, rate);
+        else if (wait > -set.grace) continue;
         else {
-          this.missed.add(this.next);
-          this.trace?.lost(this.units[this.next], "missed", { loading: "still_waiting", failed: "request_failed", ready: "ready_too_late" }[clip?.state] || "never_requested");
+          this.missed.add(i);
+          this.trace?.lost(this.units[i], "missed", { loading: "still_waiting", failed: "request_failed", ready: "ready_too_late" }[clip?.state] || "never_requested");
         }
-        this.next++;
+        this.waiting.delete(i);
       }
     }
 

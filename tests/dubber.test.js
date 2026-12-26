@@ -37,7 +37,7 @@ function stage({ lines, seconds = 1, delay = 0, ...settings }) {
   const problems = [];
   const dubber = new Dubber({
     video, context, blocked: () => ad, onProblem: (p) => problems.push(p.message),
-    lines: lines.map(([start, text], index) => ({ index, start, end: start + 1, text: text ?? `line ${index}` })),
+    lines: lines.map(([start, text, who], index) => ({ index, start, end: start + 1, text: text ?? `line ${index}`, who })),
     getClip: async (line) => {
       asks.push(line.index);
       const ready = clock.now + (typeof delay === "function" ? delay(line) : delay);
@@ -226,4 +226,45 @@ test("a stalled video doesn't leave the dub running ahead", async () => {
 test("lines without words are skipped, and lines that share a start are spoken together", () => {
   const s = stage({ lines: [[1, ""], [2, "One."], [2, "Two."], [5, "Three."]] });
   assert.deepEqual(s.dubber.units.map((u) => u.text), ["One. Two.", "Three."]);
+});
+
+test("interleaved speakers keep their own text and fit before the next exchange", async () => {
+  const s = stage({ lines: [[2, "One", "a"], [2.02, "Two", "b"], [2.1, "again", "a"], [4, "Three", "c"]],
+    seconds: (line) => line.index === 3 ? 1 : 3 });
+  assert.deepEqual(s.dubber.units.map((u) => [u.who, u.text]), [["a", "One again"], ["b", "Two"], ["c", "Three"]]);
+  s.dubber.start();
+  await s.run(6);
+  assert.deepEqual(s.asks, [0, 1, 3]);
+  assert.equal(s.sounds.length, 3);
+  assert.equal(overlaps(s.sounds), 1);
+  for (const [i, start] of [2, 2.02].entries()) {
+    const sound = s.sounds[i];
+    assert.ok(Math.abs(sound.from + s.context.outputLatency - start) < 0.001);
+    assert.ok(sound.to - sound.from > 1.8 && sound.to < s.sounds[2].from);
+  }
+});
+
+test("a late speaker cannot block a ready one at the same time", async () => {
+  const s = stage({ lines: [[2, "Wait", "a"], [2, "Go", "b"]], delay: (line) => line.index ? 0 : 4 });
+  s.dubber.start();
+  await s.run(5);
+  const report = s.dubber.report();
+  assert.deepEqual([report.spoken, report.missed, report.onTime], [1, 1, 1]);
+  assert.deepEqual(report.detail.map((row) => [row.who, row.ms]), [["a", null], ["b", 0]]);
+  assert.equal(s.sounds.length, 1);
+});
+
+test("pausing and seeking into an exchange resume both voices from the right offsets", async () => {
+  const s = stage({ lines: [[2, "One", 1], [2.1, "Two", 2]], seconds: 3 });
+  s.dubber.start();
+  await s.run(3);
+  s.video.paused = true; s.video.fire("pause");
+  await s.run(1);
+  s.video.paused = false; s.video.fire("play");
+  await s.run(4);
+  s.jump(2.5);
+  await s.run(4);
+  assert.deepEqual(s.sounds.map((x) => Math.round(x.offset * 100)), [0, 0, 105, 95, 55, 45]);
+  assert.deepEqual(s.asks, [0, 1]);
+  assert.equal(s.dubber.report().missed, 0);
 });

@@ -101,15 +101,18 @@ async function replay({ spans }) {
 
 for (const [where, cases] of Object.entries(suites)) {
   for (const example of cases) {
-    // Lines within 150 ms of each other become one clip in the first speaker's voice. Known, and not fixed here.
-    const todo = example.name === "overlap" && "two people speaking at once share one clip";
-    test(`${example.name} example, ${where}`, { todo }, async () => {
+    test(`${example.name} example, ${where}`, async () => {
       const s = await replay(example);
       const got = { scheduled: [...new Set(s.named("scheduled"))].sort(), missed: s.named("missed"), superseded: s.named("superseded"), stale_starts: s.trace.summary().cues.stale_starts };
       assert.deepEqual(got, example.expected);
       const { cues } = s.trace.summary();
       assert.equal(cues.due, example.expected.scheduled.length + example.expected.missed.length);
       assert.equal(cues.open, 0);
+      if (example.name === "overlap") {
+        assert.deepEqual(s.named("started"), ["E", "F"]);
+        assert.deepEqual([cues.cut, cues.merged, cues.merged_speakers], [0, 0, 0]);
+        assert.equal(s.sounds[0][0], s.sounds[1][0]);
+      }
     });
   }
 }
