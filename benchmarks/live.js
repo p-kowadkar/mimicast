@@ -102,6 +102,8 @@ function mount() {
     reports = {};
     el("players").replaceChildren();
     el("turns").replaceChildren();
+    el("deadlines").replaceChildren();
+    el("timing").hidden = true;
     el("metrics").textContent = el("summary").textContent = "";
     el("results").hidden = el("clear").disabled = true;
     el("progress").value = 0;
@@ -124,6 +126,22 @@ function mount() {
     }
   }
 
+  function showTiming(run, turns) {
+    for (const [key, label] of [["speaker", "WeSpeaker"], ["character", "Character"]]) {
+      for (const ms of [0, 1500, 3000]) {
+        const r = compareWindows(run.windows, turns, turns, key, ms);
+        const {p50, p95, n} = r.firstDecision;
+        const row = el("deadlines").insertRow();
+        for (const value of [label, ms / 1000 + " s", r.available + " / " + r.boundaries,
+          r.comparable ? r.revised + " / " + r.comparable : "N/A",
+          n ? p50 + " / " + p95 + " ms (n=" + n + ")" : "N/A"]) {
+          row.insertCell().textContent = value;
+        }
+      }
+    }
+    el("timing").hidden = false;
+  }
+
   function players(tracks) {
     tracks.forEach((data, i) => {
       const label = document.createElement("label");
@@ -144,7 +162,9 @@ function mount() {
   el("view").onchange = showTurns;
   el("start").onclick = async () => {
     clear();
-    el("start").disabled = el("limit").disabled = true;
+    el("start").disabled = el("limit").disabled = el("rolling").disabled = true;
+    const rolling = el("rolling").checked;
+    const analyze = async samples => (await post("/turns", samples)).json();
     const limit = Number(el("limit").value);
     el("progress").max = limit;
     let stream, context, node, timer, run;
@@ -188,7 +208,7 @@ function mount() {
       await context.resume();
       node = new AudioWorkletNode(context, "tab-audio");
       const source = context.createMediaStreamSource(stream);
-      run = new Recording(limit);
+      run = rolling ? new Rolling(limit, RATE, analyze) : new Recording(limit);
       await new Promise((resolve, reject) => {
         let stopping = false;
         function stop() {
@@ -204,7 +224,8 @@ function mount() {
           if (run.error) return reject(run.error);
           const full = run.append(data);
           el("progress").value = run.n / RATE;
-          status("Listening · " + (run.n / RATE).toFixed(1) + " s of " + limit + " s");
+          status("Listening · " + (run.n / RATE).toFixed(1) + " s of " + limit + " s" +
+            (rolling ? " · " + run.windows.length + " windows analyzed" : ""));
           if (full) stop();
         };
         el("stop").onclick = stop;
@@ -215,29 +236,37 @@ function mount() {
       });
       release();
       const stopped = performance.now();
-      status("Finishing dialogue separation…");
+      status(rolling ? "Comparing early decisions with the full recording…" : "Finishing dialogue separation…");
       const tracks = await run.finish();
       if (!tracks[0].some(x => Math.abs(x) > 0.00001)) {
         throw Error("No audible signal. Check playback and tab audio sharing. Some players restrict capture.");
       }
       players(tracks);
+      el("view").parentElement.hidden = rolling;
+      el("track-heading").textContent = rolling ? "Original mix" : "Check the separation";
       el("results").hidden = false;
-      el("metrics").textContent = (run.n / RATE).toFixed(1) + " s captured · first block ready in " +
-        run.first.toFixed(2) + " s · separator compute " + run.seconds.toFixed(2) + " s";
-      status("Comparing speakers and emotion with and without the background…");
-      reports.dialogue = await (await post("/turns", tracks[1])).json();
-      reports.original = await (await post("/turns", tracks[0])).json();
+      el("metrics").textContent = (run.n / RATE).toFixed(1) + " s captured · ";
+      if (rolling) {
+        el("metrics").textContent += run.windows.length + " windows analyzed · " + run.skipped + " skipped";
+      } else {
+        el("metrics").textContent += "first block ready in " + run.first.toFixed(2) +
+          " s · separator compute " + run.seconds.toFixed(2) + " s";
+        status("Comparing speakers and emotion with and without the background…");
+        reports.dialogue = await analyze(tracks[1]);
+      }
+      reports.original = await analyze(tracks[0]);
+      if (rolling) showTiming(run, reports.original.turns);
       el("metrics").textContent += " · " + reports.original.device.toUpperCase() + " · process peak " +
         reports.original.peak_rss_mib + " MiB · results " + ((performance.now()-stopped)/1000).toFixed(2) + " s after capture";
-      el("view").value = "dialogue";
+      el("view").value = rolling ? "original" : "dialogue";
       showTurns();
-      status("Done. Compare the three tracks below.");
+      status(rolling ? "Done. Review the timing of speaker changes below." : "Done. Compare the three tracks below.");
     } catch (error) {
       status(error.name === "NotAllowedError" ? "Tab sharing was cancelled or blocked." : error.message);
     } finally {
       release();
       if (run) await run.pending;
-      el("start").disabled = el("limit").disabled = false;
+      el("start").disabled = el("limit").disabled = el("rolling").disabled = false;
       el("clear").disabled = el("results").hidden;
     }
   };

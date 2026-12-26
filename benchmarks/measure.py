@@ -52,6 +52,13 @@ REPEAT = {
 }
 
 
+def balanced(lang):
+    """Four continuations and four changes. Use three voices with returning speakers."""
+    voices = list(dict.fromkeys(voice for voice, _ in REPEAT[lang]))
+    texts = [text for _, text in REPEAT[lang] + LINES[lang]]
+    return [(voices[i], text) for i, text in zip((0, 0, 1, 2, 2, 2, 0, 1, 1), texts)]
+
+
 def generate(lines):
     gap = np.zeros(round(RATE * .25), dtype="float32")
     chunks, spans, pos = [], {}, 0
@@ -114,11 +121,18 @@ def match_characters(dialogue, spans, truth):
     return int(np.sum(labels == labels[similarity.argmax(axis=1)]))
 
 
-def run(lang, lines, listen=False, pace=False):
+def run(lang, lines, listen=False, pace=False, rolling=False):
     truth = {i: voice for i, (voice, _) in enumerate(lines, 1)}
     speech, spans = generate(lines)
     speech, bg = mix(speech)
     command = ["node", Path(__file__).with_name("probe.js")]
+    if rolling:
+        labels = {voice: i for i, voice in enumerate(dict.fromkeys(truth.values()))}
+        expected = [dict(start=a, end=b, voice=labels[truth[i]]) for i, (a, b) in spans.items()]
+        result = subprocess.check_output([*command, "--rolling", json.dumps(expected)],
+                                         input=(speech + bg).astype("<f4").tobytes())
+        print(json.dumps({"language": lang, **json.loads(result)}), flush=True)
+        return
     if pace:
         command.append("--pace")
     output = subprocess.check_output(command, input=(speech + bg).astype("<f4").tobytes())
@@ -147,8 +161,13 @@ def run(lang, lines, listen=False, pace=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--listen", action="store_true", help="Save synthetic comparison tracks in .local")
-    parser.add_argument("--repeat", action="store_true", help="Include consecutive lines by the same speaker")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--repeat", action="store_true", help="Include consecutive lines by the same speaker")
+    cases.add_argument("--balanced", action="store_true", help="Use equal numbers of changes and continuations")
     parser.add_argument("--pace", action="store_true", help="Feed samples at playback speed")
+    parser.add_argument("--rolling", action="store_true", help="Measure speaker changes at playback speed")
     args = parser.parse_args()
+    if args.rolling and args.listen:
+        parser.error("--rolling skips separation and cannot save comparison tracks")
     for language, lines in (REPEAT if args.repeat else LINES).items():
-        run(language, lines, args.listen, args.pace)
+        run(language, balanced(language) if args.balanced else lines, args.listen, args.pace, args.rolling)

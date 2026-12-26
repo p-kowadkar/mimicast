@@ -92,7 +92,7 @@ test("the page requires a tab with audio, releases sharing and clears playback",
   const calls = [];
   const fetch = async (path, request) => {
     calls.push(path);
-    assert.equal(ended, 5);
+    assert.equal(ended, calls.length === 5 ? 7 : 5);
     if (path === "/window") return new Response(new Float32Array(WINDOW * 2));
     assert.equal(request.body.length, RATE);
     return Response.json({device: "cpu", turns: [{start: 0, end: 1, speaker: 0, character: null, language: "ko"}]});
@@ -113,9 +113,12 @@ test("the page requires a tab with audio, releases sharing and clears playback",
     }
     disconnect() {}
   }
-  vm.runInNewContext(fs.readFileSync(__dirname + "/live.js", "utf8"), {
+  const context = vm.createContext({
     window, document, navigator, URL, Blob, setTimeout, clearTimeout, performance, fetch, AudioContext, AudioWorkletNode
   });
+  for (const script of document.querySelectorAll("script[src]")) {
+    vm.runInContext(fs.readFileSync(__dirname + script.getAttribute("src"), "utf8"), context);
+  }
   await el("start").onclick();
   assert.match(el("state").textContent, /Share tab audio/);
   surface = "browser";
@@ -133,5 +136,17 @@ test("the page requires a tab with audio, releases sharing and clears playback",
   assert.ok(el("results").hidden);
   assert.equal(el("players").children.length, 0);
   assert.equal(el("turns").rows.length, 0);
+  el("rolling").checked = true;
+  await el("start").onclick();
+  assert.match(el("state").textContent, /Done/);
+  assert.deepEqual(calls.slice(3), ["/turns", "/turns"]);
+  assert.equal(el("players").children.length, 1);
+  assert.equal(el("view").value, "original");
+  assert.equal(el("deadlines").rows.length, 6);
+  assert.equal(el("deadlines").rows[0].cells[4].textContent, "N/A");
+  assert.equal(el("rolling").disabled, false);
+  el("clear").click();
+  assert.ok(el("timing").hidden);
+  assert.equal(el("deadlines").rows.length, 0);
   window.close();
 });

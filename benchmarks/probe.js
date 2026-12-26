@@ -1,5 +1,6 @@
 // Feed fresh synthetic speech through the same queue and local endpoints as a tab.
 const {Recording, RATE} = require("./live.js");
+const {Rolling, compareWindows} = require("./rolling.js");
 const local = "http://127.0.0.1:8766";
 const request = global.fetch;
 global.fetch = (path, options) => request(local + path, {
@@ -9,8 +10,10 @@ global.fetch = (path, options) => request(local + path, {
 async function probe() {
   const bytes = require("node:fs").readFileSync(0);
   const data = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4);
-  const run = new Recording(Math.ceil(data.length / RATE));
-  const paced = process.argv.includes("--pace");
+  const rolling = process.argv.includes("--rolling");
+  const limit = Math.ceil(data.length / RATE);
+  const run = rolling ? new Rolling(limit, RATE, analyze) : new Recording(limit);
+  const paced = rolling || process.argv.includes("--pace");
   for (let i = 0; i < data.length; i += 4096) {
     const end = Math.min(i + 4096, data.length);
     if (paced) {
@@ -27,6 +30,19 @@ async function probe() {
     });
     if (!response.ok) throw Error("Analysis failed, HTTP " + response.status);
     return response.json();
+  }
+  if (rolling) {
+    const final = await analyze(original);
+    const spans = JSON.parse(process.argv[process.argv.indexOf("--rolling") + 1]);
+    const result = {
+      seconds: data.length / RATE, windows: run.windows.length, skipped: run.skipped,
+      after_capture_ms: Math.round(performance.now() - stopped), peak_rss_mib: final.peak_rss_mib
+    };
+    for (const field of ["speaker", "character"]) {
+      result[field] = [0, 1500, 3000].map(ms => compareWindows(run.windows, final.turns, spans, field, ms));
+    }
+    process.stdout.write(JSON.stringify(result));
+    return;
   }
   const report = {
     separator_s: run.seconds, original: await analyze(original), dialogue: await analyze(dialogue)

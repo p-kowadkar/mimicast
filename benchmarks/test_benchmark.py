@@ -8,11 +8,18 @@ import numpy as np
 
 from engine import WINDOW, Listener, cluster, tag, voice_for_span
 from live import serve
-from measure import compare
+from measure import balanced, compare
 from scene import score
 
 
 class AnalysisTest(unittest.TestCase):
+    def test_equal_mix_of_continuing_and_changing_speakers(self):
+        for lang in ("ja", "ko"):
+            voices = [voice for voice, _ in balanced(lang)]
+            self.assertEqual(len(voices), 9)
+            self.assertEqual(len(set(voices)), 3)
+            self.assertEqual(sum(a == b for a, b in zip(voices, voices[1:])), 4)
+
     def test_ties_silence_and_overlap(self):
         turns = [dict(start=0, end=1, speaker=0), dict(start=.9, end=1.9, speaker=1)]
         self.assertIsNone(voice_for_span(turns, 0, 2))
@@ -69,7 +76,7 @@ class LoopbackTest(unittest.TestCase):
             self.assertEqual(self.post()[0], 409)
 
     def test_page_and_pcm_round_trip(self):
-        for path in ("/", "/capture.js", "/live.js"):
+        for path in ("/", "/capture.js", "/live.js", "/rolling.js"):
             with urlopen(self.url + path, timeout=3) as response:
                 self.assertEqual(response.headers["Cache-Control"], "no-store")
                 self.assertIn("microphone=()", response.headers["Permissions-Policy"])

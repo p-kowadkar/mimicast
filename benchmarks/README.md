@@ -54,6 +54,35 @@ playback URLs. Close the page and stop the server with Ctrl+C when done.
   doesn't establish its emotion. Peak memory is the server process high-water mark
   across runs and excludes browser memory and separately allocated GPU buffers.
 
+## Speaker decisions during playback
+
+Select **Measure speaker changes during playback** before choosing a tab.
+This skips separation. Each second the page offers up to 12 seconds of the
+original mix to the local analyzer. Only one analysis runs at a time. If it
+falls behind, the page skips older windows. It then runs one full pass at the end.
+
+For adjacent segments, compare whether the speaker stayed the same or changed.
+Group numbers are local to each pass. A match needs at least 150 ms of overlap
+and a lead of at least 10 ms over any other group. Use the last unambiguous
+answer received by the deadline, including processing time. The display reports
+the first such answer's delay across all segments with a decision. It also shows
+how often the answer by each deadline differs from the full pass.
+Live segment boundaries come from that final pass. This is a retrospective
+timing check and cannot establish accuracy or identify a cast member.
+
+For a control with known labels, run this from `benchmarks/` with the server running.
+
+```sh
+.venv/bin/python measure.py --balanced --rolling
+```
+
+This streams new synthetic Japanese and Korean speech at playback speed.
+Each language has three voices, four changes and four continuations.
+The script uses known line times and speaker labels only for scoring. It
+reports decisions by 0, 1500 and 3000 ms after each new line starts, including
+missing decisions and disagreements. These are hypothetical delays for
+observation alone. They exclude translation, speech generation and playback.
+
 ## Repeatable checks
 
 In another terminal, from `benchmarks/`, with the server running and Node installed,
@@ -80,6 +109,36 @@ improves. These synthetic tests cannot predict acting quality on real shows.
 [OPAP-JP's storyboard](https://kosys.gitlab.io/kosys-ep03/docs/storyboard/S11/)
 ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)). It has no role in capture
 or inference.
+
+## First-watch helper timing
+
+From the project root, use Python without an API key or a running helper.
+
+```sh
+python3 benchmarks/timeline.py
+python3 benchmarks/first_watch.py
+```
+
+`timeline.py` computes expected outcomes from the virtual player clock in
+`tests/fixtures/first_watch.json`. Delays and lead times are real-time
+milliseconds. Cue and playhead positions are media milliseconds. Each seek
+opens a new generation. Percentiles use nearest rank and include sample counts.
+
+`first_watch.py` runs a temporary helper and fake provider on loopback. It
+casts and requests the four synthetic lines in order, then repeats from cache.
+The cold and warm measurements start at the cast request and stop when the
+first clip response arrives. The separate reference uses the fixture's clock.
+Neither run measures audible playback, cuts or actual billing.
+
+For diagnostics, a client can add an optional `trace` object to `/clip` or
+`/cast` with opaque `session_id`, `generation`, `cue_id`, `revision` and
+`attempt`. Cast defaults to cue `cast`. Include `media_ms`, `cue_start_ms`,
+`rate` and, while playing, `budget_ms` (time to the cue excluding late grace).
+The helper echoes accepted fields in `X-Mimicast-Trace`. Use the existing helper
+token to read `GET /trace?session_id=...`. The last 4096 events across sessions
+stay in memory. Join by request IDs. Each `elapsed_ms` starts at helper receipt.
+Subtract `queued` from `acquired` to measure waiting for an identical clip.
+Never subtract clocks from different processes.
 
 For local unit tests, install the repository's test dependencies first.
 

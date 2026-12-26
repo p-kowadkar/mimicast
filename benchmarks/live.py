@@ -12,6 +12,7 @@ from engine import RATE, WINDOW, Listener, Separator, memory
 
 WEB = Path(__file__).resolve().parent
 PAGES = {"/": ("index.html", "text/html"), "/live.js": ("live.js", "text/javascript"),
+         "/rolling.js": ("rolling.js", "text/javascript"),
          "/capture.js": ("capture.js", "text/javascript")}
 
 

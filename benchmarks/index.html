@@ -21,6 +21,8 @@
   button:hover:enabled { filter: brightness(1.14) }
   #start { background: var(--mint); color: #0b2824 }
   button:disabled { opacity: .48; cursor: default }
+  input { accent-color: var(--mint); margin: 0; height: 18px; width: 18px }
+  .mode { margin-top: 20px }
   progress { accent-color: var(--mint); width: 100%; height: 9px; margin-top: 24px }
   #state { padding: 8px 0 20px; color: var(--mint) }
   #players label { justify-content: space-between; margin: 8px 0 }
@@ -44,12 +46,24 @@
     <button id="stop" disabled>Finish early</button>
     <button id="clear" disabled>Clear</button>
   </div>
+  <label class="mode"><input id="rolling" type="checkbox">Measure speaker changes during playback (skips separation)</label>
   <progress id="progress" aria-label="Captured audio" value="0" max="90"></progress>
   <div role="status" id="state">Waiting for a tab</div>
   <section id="results" hidden>
-    <h2>Check the separation</h2>
+    <h2 id="track-heading">Check the separation</h2>
     <div id="players"></div>
     <p id="metrics"></p>
+    <section id="timing" hidden>
+      <h2>How soon did we detect a speaker change?</h2>
+      <p>For each pair of adjacent segments, we check if the same person kept speaking.
+      Ready counts decisions available by the indicated time after the second segment started.
+      Revised counts disagreements with the final pass among comparable decisions.
+      Both passes can be wrong.</p>
+      <div style="overflow:auto"><table>
+        <thead><tr><th>Model</th><th>Time allowed</th><th>Ready</th><th>Revised</th><th>First decision p50 / p95</th></tr></thead>
+        <tbody id="deadlines"></tbody>
+      </table></div>
+    </section>
     <h2>Who spoke when</h2>
     <p>Compare two ways of grouping voices on the same detected speech segments. Each column starts
     its own numbering. The character model skips overlaps and very short replies. Unknown emotions
@@ -64,6 +78,7 @@
   </section>
   <p>Audio stays in memory on this computer. Clear the session or close the page to release it. Use a tab you have permission to capture.</p>
 </main>
+<script src="/rolling.js"></script>
 <script src="/live.js"></script>
 </body>
 </html>
