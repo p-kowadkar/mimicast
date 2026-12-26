@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "session_id": "first-watch",
+  "grace_ms": 200,
+  "cases": [
+    {
+      "name": "seek",
+      "spans": [
+        {"generation": 0, "media_ms": 0, "rate": 1, "until_ms": 4000, "requests": [
+          {"cue_id": "A", "cue_start_ms": 1500, "media_ms": 0,    "delay_ms": 500},
+          {"cue_id": "B", "cue_start_ms": 3500, "media_ms": 2000, "delay_ms": 1800},
+          {"cue_id": "C", "cue_start_ms": 5500, "media_ms": 3900, "delay_ms": 650}
+        ]},
+        {"generation": 1, "media_ms": 10000, "rate": 1, "until_ms": 12000, "requests": [
+          {"cue_id": "D", "cue_start_ms": 11000, "media_ms": 10000, "delay_ms": 500}
+        ]}
+      ],
+      "expected": {"scheduled": ["A", "D"], "missed": ["B"], "superseded": ["C"], "stale_starts": 0}
+    },
+    {
+      "name": "overlap",
+      "spans": [
+        {"generation": 0, "media_ms": 0, "rate": 1, "until_ms": 4000, "requests": [
+          {"cue_id": "E", "cue_start_ms": 1500, "media_ms": 0, "delay_ms": 400, "speaker": 1},
+          {"cue_id": "F", "cue_start_ms": 1500, "media_ms": 0, "delay_ms": 600, "speaker": 2}
+        ]}
+      ],
+      "expected": {"scheduled": ["E", "F"], "missed": [], "superseded": [], "stale_starts": 0}
+    },
+    {
+      "name": "fast",
+      "spans": [
+        {"generation": 0, "media_ms": 0, "rate": 1.5, "until_ms": 5500, "requests": [
+          {"cue_id": "G", "cue_start_ms": 1500, "media_ms": 0, "delay_ms": 1100},
+          {"cue_id": "H", "cue_start_ms": 3750, "media_ms": 1500, "delay_ms": 1750}
+        ]}
+      ],
+      "expected": {"scheduled": ["G"], "missed": ["H"], "superseded": [], "stale_starts": 0}
+    }
+  ]
+}
