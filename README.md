@@ -6,7 +6,7 @@ Watch a captioned YouTube video with an English dub generated on your Mac. Mimic
 
 I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
 
-**Version 0.4.1** shows the parts of a caption in **Cast** when the subtitles mark a change of speaker. Local uses caption labels and your corrections. Automatic recognition from sound is still a separate [experiment](benchmarks/README.md#speaker-profiles-and-changes-inside-a-caption).
+**Version 0.4.2** gives each speaker in a shared caption a separate voice. Local uses explicit speaker labels and your corrections. Automatic recognition from sound is still a separate [experiment](benchmarks/README.md#corrections-as-speaker-references).
 
 | Checked | How |
 |-|-|
@@ -73,7 +73,17 @@ Local looks for a speaker label such as `[Mina]` or `JO:` in the dub captions or
 
 **Cast again** keeps Local corrections for the same video and exact caption tracks. A transcript with different line breaks gets its own cast. Switching back restores your edits. With Sarvam, casting again can reassign corrected lines and use credit.
 
-If one caption contains two people, **Cast** can show their lines separately. Mimicast looks for clues such as two names on separate rows or WebVTT voice tags. It skips the recognized labels when reading the lines aloud. **Whole caption** means both parts still play in one voice and your correction applies to both. Plain line wrapping, missing punctuation or missing labels can leave a change undetected.
+### Two speakers in one caption
+
+If a caption marks a change of speaker, **Cast** shows a button for each part. Local can assign distinct voices from names on separate rows or WebVTT voice tags. Paired dialogue dashes can mark a change without identifying either person. Pick speakers for those parts yourself.
+
+- Click a part, then choose a speaker to change just that reply. Rewind to hear it.
+- Click **Default**, then a speaker to change the unedited parts. Your individual choices stay in place.
+- Click **Apply to all**, then a speaker to replace every choice in this caption.
+
+Existing whole-caption corrections stay in effect until you change them. Individual edits belong to the exact ordered parts of a caption. If the text, timestamps or speaker labels change, check the assignments again. With an older helper you can still edit the whole caption. Restart the updated helper and start a new dub to edit parts.
+
+Timed replies use their caption timestamps. Untimed replies play in order, with a short pause between voices. The timing panel counts a sequence with one start as one booking. Each part has its own speech request and cache entry. A long exchange may be cut to fit before the next start. A list or heading can sometimes look like dialogue, and a plain transcript can omit the speaker marks entirely.
 
 When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
 
