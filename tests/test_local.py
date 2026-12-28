@@ -303,6 +303,40 @@ class ProviderTest(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_language_change_reuses_identity_and_restores_voice_and_clip(self):
+        self.assertIn("fr", self.ask("/status")["local_languages"])
+        self.ask("/settings", {"local_language": "xx"}, 400)
+        en = self.ask("/status")["local_voices"][1]["id"]
+        body = dict(script("JANE: Hi.", "Again."), provider="local")
+        view = self.ask("/cast", body)
+        who = view["lines"]["0"][0]
+        edit = dict(video="episode", provider="local", who=who)
+        self.ask("/cast/edit", dict(edit, line=1))
+        self.ask("/cast/edit", dict(edit, voice=en))
+        line = dict(self.line, who=who)
+        self.assertEqual(self.ask("/clip", line)[1], "0")
+        fr = self.ask("/settings", {"local_language": "fr"})
+        self.assertEqual(fr["language_code"], "fr")
+        self.ask("/clip", line, 409)
+        self.ask("/settings", {"local_voice": en}, 400)
+        self.assertEqual(self.ask("/cast", body)["lines"]["1"][0], who)
+        self.assertEqual(self.ask("/clip", dict(line, target="fr"))[1], "0")
+        self.assertEqual(self.local.speak.call_args.args[0]["language_code"], "fr-FR")
+        self.ask("/settings", {"local_language": "en"})
+        self.assertEqual(self.ask("/clip", line)[1], "1")
+        self.assertEqual(self.server.local_casts.part("episode", who)["speaker"], en)
+
+    def test_translate_is_local_and_rejects_stale_or_invalid_requests(self):
+        body = dict(source="ja", target="en", texts=["行くよ。"])
+        with patch.object(helper.languages, "_batch", return_value=["Let's go."]) as batch:
+            self.assertEqual(self.ask("/translate", body)["texts"], ["Let's go."])
+            self.ask("/translate", dict(body, target="fr"), 409)
+            self.ask("/translate", dict(body, texts=["a"] * 33), 400)
+            self.ask("/translate", dict(body, texts=[None]), 422)
+            self.ask("/settings", {"provider": "sarvam"})
+            self.ask("/translate", body, 409)
+            batch.assert_called_once()
+
     def test_turn_contract(self):
         self.assertTrue(self.ask("/status")["turn_edits"])
         body = dict(script("Yes. No."), provider="local", parts={"0": [

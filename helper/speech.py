@@ -1,6 +1,7 @@
-"""On-device English speech. Only installed voices are passed to the system synthesizer."""
+"""On-device speech. Only installed voices are passed to the system synthesizer."""
 import io
 import delivery
+import copy
 import re
 import subprocess
 import sys
@@ -28,10 +29,10 @@ class SpeechError(Exception):
         self.status = status
 
 
-def english_voices(listing):
+def english_voices(listing, language="en"):
     voices = {}
     for row in listing.splitlines():
-        match = re.fullmatch(r"(.+?)\s+en_([A-Z]{2})\s*", row.partition("#")[0].strip())
+        match = re.fullmatch(r"(.+?)\s+" + re.escape(language) + r"_([A-Z]{2,3}|[0-9]{3})\s*", row.partition("#")[0].strip())
         if not match:
             continue
         name, region = match.groups()
@@ -39,6 +40,8 @@ def english_voices(listing):
         if short in EFFECTS:
             continue
         ident = "mac-" + re.sub(r"[^\w-]+", "-", short.lower()) + "-" + region.lower()
+        if language != "en":
+            ident = "mac-" + language + "-" + ident[4:]
         voices[ident] = (short, region, name)
     def rank(ident):
         short = voices[ident][0]
@@ -84,24 +87,45 @@ def render(command, text, gone=None, limit=30):
 class MacSpeech:
     def __init__(self):
         self.voices = {}
+        self.languages = {}
+        self.language = "en"
         self.error = ""
         if sys.platform != "darwin":
-            self.error = "Local speech currently requires macOS with an installed English voice."
+            self.error = "Local speech currently requires macOS with an installed voice."
             return
         try:
             result = subprocess.run([SAY, "-v", "?"], capture_output=True, timeout=8, check=True)
-            self.voices = english_voices(result.stdout.decode("utf-8", errors="replace"))
+            listing = result.stdout.decode("utf-8", errors="replace")
+            codes = set(re.findall(r"\s([a-z]{2,3})_(?:[A-Z]{2,3}|[0-9]{3})\s", listing))
+            self.languages = {code: voices for code in sorted(codes) if (voices := english_voices(listing, code))}
+            self.voices = self.languages.get("en", {})
         except (OSError, subprocess.SubprocessError):
             self.error = "Couldn't list local voices. Check macOS speech settings and restart the helper."
             return
         if not self.voices:
             self.error = "Install an English voice in macOS speech settings and restart the helper."
 
+    @classmethod
+    def for_language(cls, code):
+        return cls().select(code)
+
+    def select(self, code):
+        language = code.lower().split("-")[0]
+        if language == self.language:
+            return self
+        if language not in self.languages:
+            raise SpeechError(400, f"Install a {language} voice in macOS speech settings.")
+        backend = copy.copy(self)
+        backend.voices = self.languages[language]
+        backend.language = language
+        backend.error = ""
+        return backend
+
     def status(self, selected):
         selected = selected or next(iter(self.voices), "")
         error = self.error
         if not error and selected not in self.voices:
-            error = "The saved local voice is missing. Choose an installed English voice."
+            error = "The saved local voice is missing. Choose an installed voice."
         choices = [{"id": key, "name": f"{short} ({region})"}
                    for key, (short, region, _) in self.voices.items()]
         return {"local_available": not error, "local_error": error,
@@ -127,8 +151,10 @@ class MacSpeech:
             needed = min(230, 10 * round(6 * words / max(.05, room)))
             pace = max(pace, needed)
         options = {"rate": pace, "gain": gain} if (pace, gain) != (175, 1) else {}
-        return {"provider": "local", "model": "macos-say-v1", **options, "language_code": "en-US",
-                "speaker": self.require(voice), "text": text, "speech_sample_rate": RATE}
+        ident = self.require(voice)
+        locale = "en-US" if self.language == "en" else f"{self.language}-{self.voices[ident][1]}"
+        return {"provider": "local", "model": "macos-say-v1", **options, "language_code": locale,
+                "speaker": ident, "text": text, "speech_sample_rate": RATE}
 
     def speak(self, body, gone=None):
         """`gone` says whether the listener has left. Then the voice stops instead of holding up the next line."""
@@ -144,3 +170,8 @@ class MacSpeech:
             raise SpeechError(503, "Local speech failed. Check the installed voice or choose another.") from None
         check_wav(audio)
         return delivery.amplify(audio, body.get("gain", 1))
+
+
+def selected_backend(backend, config):
+    code = config.get("local_language", "en")
+    return backend.select(code) if code != "en" else backend

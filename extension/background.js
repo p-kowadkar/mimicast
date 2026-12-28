@@ -20,6 +20,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const asks = {
     status: ["/status", undefined],
     clip: ["/clip", message.body],
+    translate: ["/translate", message.body],
     cast: ["/cast", message.body],
     castState: [`/cast?video=${encodeURIComponent(message.video)}&provider=${encodeURIComponent(message.provider)}`, undefined],
     castEdit: ["/cast/edit", message.body],

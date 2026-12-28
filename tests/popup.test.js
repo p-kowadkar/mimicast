@@ -28,6 +28,19 @@ async function open(t, settings, stored) {
   return popup;
 }
 
+test("Local language changes list only that language's voices, and wait for Save", async t => {
+  const popup = await open(t, { local_language: "en", local_languages: { en: LOCAL, hi: [{id: "lekha", name: "Lekha"}] } });
+  await popup.says(/Connected/);
+  const language = popup.field("local_language");
+  language.value = "hi";
+  language.dispatchEvent(new language.ownerDocument.defaultView.Event("change"));
+  assert.equal(popup.field("local_voice").value, "lekha");
+  assert.deepEqual(popup.sent(), []);
+  popup.save();
+  await until(() => popup.sent().length, 2000);
+  assert.deepEqual(popup.sent(), [{provider: "local", local_language: "hi", local_voice: "lekha"}]);
+});
+
 test("starts on Local, ready without a key", async (t) => {
   const popup = await open(t);
   await popup.says(/Connected\. Using local voices/);

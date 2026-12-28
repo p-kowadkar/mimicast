@@ -6,6 +6,7 @@
   const { readWav } = globalThis.MimicastAudio;
   const { Trace } = globalThis.MimicastTrace;
 
+  const Lang = globalThis.MimicastLanguages;
   const LANGUAGES = new Intl.DisplayNames(["en"], { type: "language" });
   const languageName = (code) => { try { return LANGUAGES.of(code); } catch { return code; } };
   const videoOnPage = () => (location.pathname === "/watch" && new URLSearchParams(location.search).get("v")) || "";
@@ -72,15 +73,16 @@
     const tracks = found?.tracks;
     mine.title = found?.title || document.title.replace(/ - YouTube$/, "");
     mine.channel = found?.channel || "";
-    const track = choose(tracks || [], language);
+    const track = Lang.track(tracks || [], language, mine.localTranslation, choose);
     if (tracks && !track) {
       const others = [...new Set(tracks.map((t) => languageName(t.languageCode)))].join(", ");
       throw new Error(tracks.length
-        ? `No ${languageName(language.split("-")[0])} captions here, only ${others}. Translating comes later.`
+        ? `No ${languageName(language.split("-")[0])} captions here, only ${others}. Choose Local for offline translation.`
         : "This video has no captions, so there's nothing to dub. You can load a caption file instead.");
     }
     const exact = (lines) => {
       mine.lines = lines;
+      mine.language = Lang.base(track.languageCode);
       mine.source = `${languageName(track.languageCode)}${track.kind === "asr" ? ", automatic" : ""}`;
       mine.hearing = readOriginal(mine, tracks, track);
     };
@@ -108,18 +110,20 @@
     if (!read.lines.length) throw new Error("YouTube didn't hand over the captions. Reload the page and try again, or load a caption file.");
     window.postMessage({ from: "mimicast", type: "enough", id }, location.origin);
     mine.lines = read.lines;
+    mine.language = read.lines.language || Lang.base(language);
     mine.source = "transcript panel";
   }
 
   // The original-language track: it says when the actors talk, often hints at who, and sometimes names them.
   async function readOriginal(mine, tracks, used) {
+    const timeline = mine.lines;
     const heard = tracks.find((t) => t.kind === "asr")?.languageCode;
     const others = tracks.filter((t) => t.languageCode.split("-")[0] !== used.languageCode.split("-")[0]);
     const track = heard ? choose(others, heard) : others.length === 1 ? others[0] : null;
     if (!track) return;
     const reply = await askPage("load", { video: mine.video, track, once: true }, 60000);
     const lines = parse(reply?.text);
-    if (!lines.length) return;
+    if (!lines.length || timeline !== mine.lines) return;
     mine.original = { language: languageName(track.languageCode), lines };
     mine.trace.stage("original_ready", { count: lines.length });
     if (mine.dubber) mine.dubber.original = lines;
@@ -226,6 +230,12 @@
       if (isOpen(panel) && !were.includes(panel)) panel.querySelector("#visibility-button button")?.click();
     }
     // The panel follows YouTube's own language. Don't read Japanese out in an English voice.
+    if (lines.length && mine.localTranslation) {
+      const named = transcriptLanguage(mine.transcript);
+      const code = named && tracks?.find(t => t.name === named)?.languageCode;
+      lines.language = Lang.base(code) || await Lang.detect(lines) || (tracks?.length === 1 && Lang.base(tracks[0].languageCode)) || "en";
+      return lines;
+    }
     const other = lines.length ? await wrongLanguage(mine, lines, language, tracks) : null;
     if (other !== null) {
       const wanted = languageName(language.split("-")[0]);
@@ -243,6 +253,7 @@
     const { provider } = mine;
     Object.assign(mine, { step: "Reading the script", castProblem: "" });
     await Promise.race([mine.hearing, pause(12000)]);
+    if (show !== mine) return;
     mine.trace.stage("cast_request");
     let reply = await askHelper({ type: "cast", body: {
       trace: { session_id: mine.trace.session, cue_id: "cast", generation: 0, revision: 0, attempt: 0 },
@@ -361,20 +372,26 @@
       // The provider is fixed here for the whole watch. A cast belongs to the voices it was made with.
       const { provider, model, local_voice, language_code } = helper.data;
       mine.turnEdits = helper.data.turn_edits === true;
-      const choice = `${provider} ${provider === "local" ? local_voice : model} ${mine.turnEdits}`;
+      mine.localTranslation = provider === "local" && !!helper.data.local_languages;
+      const choice = `${provider} ${language_code} ${provider === "local" ? local_voice : model} ${mine.turnEdits}`;
       if (choice !== mine.choice) Object.assign(mine, { provider, choice, cast: null, castProblem: "", made: 0, saved: 0 });
       const language = language_code.split("-")[0]; // en-US and en-IN read the same captions
+      mine.target = language;
       if (file) {
+        mine.original = mine.hearing = null;
         mine.lines = parse(await file.text());
         mine.cast = null;
         mine.source = file.name;
+        mine.language = mine.localTranslation ? await Lang.detect(mine.lines) || "en" : language;
         if (!mine.lines.length) throw new Error("That file has no lines I can read. Use .srt, .vtt or YouTube's json3.");
-      } else if (!mine.lines.length || (mine.language && mine.language !== language)) {
+      } else if (!mine.lines.length || (!mine.localTranslation && mine.language && mine.language !== language)) {
+        mine.original = mine.hearing = null;
         mine.language = language;
         mine.cast = null;
         await readCaptions(mine, language_code);
       }
       if (show !== mine) return;
+      mine.sourceCode = (mine.localTranslation && sourceLanguage.value) || mine.language;
       mine.trace.stage("captions_ready", { count: mine.lines.length });
       draw();
       if (!mine.cast || again) await castVoices(mine, again);
@@ -406,6 +423,18 @@
   async function getClip(mine, line, stamp, signal) {
     const { trace, provider } = mine;
     const asked = trace.now();
+    let text = line.text;
+    if (mine.localTranslation && mine.sourceCode !== mine.target) {
+      try { text = await Lang.translate(mine, line, askHelper); }
+      catch (problem) {
+        if (show === mine && mine.trace === trace && !signal.aborted) {
+          mine.problem = problem.message;
+          end();
+        }
+        throw problem;
+      }
+      if (signal.aborted || show !== mine || mine.trace !== trace) throw new Error("Dub stopped.");
+    }
     const ticket = crypto.randomUUID();
     signal.addEventListener("abort", () => askHelper({ type: "clipCancel", ticket }), { once: true });
     const direction = provider === "local" ? mine.delivery : line.mood;
@@ -413,7 +442,7 @@
     const hint = direction === "auto" && line.parent == null
       ? (parent?.raw.match(/\[[^\]]{1,50}\]|\([^)]{1,50}\)/g) || []).join(" ").slice(0, 200) : "";
     const room = line.room > 0 && line.room <= 120 ? line.room / (line.pieces?.length || 1) : undefined;
-    const reply = await askHelper({ type: "clip", ticket, body: { provider, video: mine.video, line: line.parent ?? line.index, text: line.text, who: line.who, mood: direction, ...(provider === "local" && { hint, room }), trace: stamp } });
+    const reply = await askHelper({ type: "clip", ticket, body: { provider, video: mine.video, line: line.parent ?? line.index, text, who: line.who, mood: direction, ...(provider === "local" && { hint, room, target: mine.target }), trace: stamp } });
     const back = trace.now();
     trace.mark("reply", { ...stamp, round_trip_ms: back - asked, helper_ms: reply?.helper_ms, saved: reply?.saved, status: reply?.status });
     const current = mine.trace === trace && mine.state === "on"; // not a late answer for a dub that has ended
@@ -525,11 +554,13 @@
     });
     return menu;
   };
+  const sourceLanguage = selectSetting("Caption language", "mimicast-source",
+    [["", "Detect automatically"], ["en", "English"], ["hi", "Hindi"], ["ja", "Japanese"], ["ko", "Korean"]]);
   const delivery = selectSetting("Local delivery", "mimicast-delivery",
     [["auto", "Follow captions"], ["neutral", "Plain"], ["whisper", "Soft"], ["excited", "Energetic"]]);
   const fitting = selectSetting("Maximum compression", "mimicast-fit",
     [["1.25", "1.25×"], ["1", "Natural"], ["1.5", "1.5×"]]);
-  make("p", settings, { textContent: "Faster speech can save line endings. Changing either setting restarts the dub." });
+  make("p", settings, { textContent: "Faster speech can save line endings. Changing a setting restarts the dub." });
 
   // YouTube treats keys pressed anywhere on the page as shortcuts.
   for (const name of ["keydown", "keyup", "keypress"]) host.addEventListener(name, (e) => e.stopPropagation());
@@ -608,14 +639,16 @@
     host.style.display = show.video ? "" : "none";
     toggle.textContent = { idle: "Dub this", reading: "Reading...", on: "Stop" }[show.state];
     toggle.disabled = show.state === "reading";
+    sourceLanguage.disabled = toggle.disabled || show.provider === "sarvam";
     delivery.disabled = toggle.disabled || show.provider === "sarvam";
     fitting.disabled = toggle.disabled;
     if (show.state === "reading" && show.step) toggle.textContent = "Casting...";
     write(voices, show.state !== "idle" && show.provider ? `Voices: ${PROVIDERS[show.provider]}` : "");
     const count = show.lines.length;
     const shared = show.lines.filter((line) => line.parts).length;
+    const route = show.localTranslation && show.sourceCode ? " · " + languageName(show.sourceCode) + " → " + languageName(show.target) : "";
     write(captions, count
-      ? `${count} lines read (${show.source})${shared ? `, ${shared} with more than one speaker` : ""}${show.original ? `, plus ${show.original.lines.length} in ${show.original.language}` : ""}`
+      ? `${count} lines read (${show.source}${route})${shared ? `, ${shared} with more than one speaker` : ""}${show.original ? `, plus ${show.original.lines.length} in ${show.original.language}` : ""}`
       : show.state === "reading" ? "Getting the captions. An ad has to finish first." : "");
     const now = show.dubber?.report();
     write(progress, now ? `${now.readyAhead} ready ahead. ${show.made} voiced, ${show.saved} from saved clips` : "");
@@ -788,6 +821,14 @@
     show.leftover = leftover;
     draw();
   }
+
+  chrome.runtime.onMessage?.addListener(message => {
+    if (message.type !== "settingsChanged" || show.state === "idle") return;
+    if (show.state === "reading") show = fresh(show.video);
+    else end();
+    show.problem = SWITCHED;
+    draw();
+  });
 
   document.documentElement.appendChild(host);
   document.addEventListener("yt-navigate-finish", followPage);

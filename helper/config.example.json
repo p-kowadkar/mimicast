@@ -1,5 +1,6 @@
 {
   "provider": "local",
+  "local_language": "en",
   "local_voice": "",
   "model": "bulbul:v4-flash",
   "speaker": "shubh_en_recovery",
