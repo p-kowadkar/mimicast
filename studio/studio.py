@@ -18,6 +18,7 @@ from shared import HERE, MODELS, ROOT, Problem
 
 import numpy as np
 
+from comic import FPS, LONGEST, Comic
 from listen import LANGUAGES, Ears
 from speech import Cancelled
 from voices import Speech
@@ -25,9 +26,9 @@ from watch import HOP, RATE, WINDOW, Watch
 
 WEB, LIB = HERE / "web", ROOT / "extension" / "lib"
 JS, CSS, HTML = "text/javascript", "text/css", "text/html"
-PAGES = {"/": (WEB / "index.html", HTML), "/studio.css": (WEB / "studio.css", CSS),
+PAGES = {"/": (WEB / "index.html", HTML), "/comic": (WEB / "comic.html", HTML), "/studio.css": (WEB / "studio.css", CSS),
          "/lib/audio.js": (LIB / "audio.js", JS), "/lib/captions.js": (LIB / "captions.js", JS),
-         **{f"/{name}.js": (WEB / f"{name}.js", JS) for name in ("deck", "feed", "picture", "lines", "capture", "api", "watch")}}
+         **{f"/{name}.js": (WEB / f"{name}.js", JS) for name in ("deck", "feed", "picture", "lines", "capture", "api", "watch", "panels", "motion", "film", "comic")}}
 POLICY = ("default-src 'self'; media-src 'self' blob:; img-src 'self' blob: data:; "
           "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
 IDLE = 90
@@ -59,6 +60,7 @@ class Models:
 class Studio:
     def __init__(self, models, speech=None, token=None, make=Watch, clock=time.monotonic):
         self.models, self.speech, self.make, self.clock = models, speech or Speech(), make, clock
+        self.comic = Comic(self.speech)
         self.token = token or secrets.token_urlsafe(24)
         self.lock = threading.Lock()
         self.watch = self.session = None
@@ -229,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def get(self, path):
         self.guard()
+        if path == "/api/comic":
+            return self.server.studio.comic.about()
         if path != "/api/status":
             raise Problem(404, "Not found.")
         return self.server.studio.status()
@@ -241,6 +245,8 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         if url.path == "/api/window":
             return self.window({k: v[0] for k, v in parse_qs(url.query).items()})
+        if url.path in ("/api/comic/film", "/api/comic/read"):
+            return self.comic_data(url.path, {k: v[0] for k, v in parse_qs(url.query).items()})
         try:
             body = json.loads(self.body(self.LIMIT))
         except ValueError:
@@ -252,11 +258,44 @@ class Handler(BaseHTTPRequestHandler):
             return studio.open(body)
         if url.path == "/api/stop":
             return studio.stop(body.get("session"))
+        if url.path.startswith("/api/comic/"):
+            return self.comic(url.path, body)
         action = {"/api/ping": self.ping, "/api/jump": self.jump, "/api/captions": self.captions, "/api/listen": self.listen,
                   "/api/clip": self.clip, "/api/cast": self.cast}.get(url.path)
         if not action:
             raise Problem(404, "Not found.")
         return action(studio.find(body.get("session")), body)
+
+    def comic(self, path, body):
+        comic = self.server.studio.comic
+        if path == "/api/comic/cast":
+            people, chosen = body.get("people"), body.get("chosen", {})
+            if (not isinstance(people, list) or len(people) > 60 or not all(isinstance(w, str) and 0 < len(w) <= 60 for w in people)
+                    or not isinstance(chosen, dict) or not all(isinstance(v, str) for v in chosen.values())):
+                raise Problem(400, "Expected up to 60 people.")
+            return comic.cast(language(text(body, "language", 3)), people, chosen)
+        if path == "/api/comic/words":
+            texts = body.get("texts")
+            if not isinstance(texts, list) or not 0 < len(texts) <= 100 or not all(isinstance(t, str) and len(t) <= 500 for t in texts):
+                raise Problem(400, "Expected up to 100 lines.")
+            return comic.translate(texts, text(body, "source", 3), text(body, "target", 3))
+        if path == "/api/comic/voice":
+            return comic.speech.say(language(text(body, "language", 3)), text(body, "text", 1000), text(body, "voice", 100),
+                                    text(body, "mood", 20), gone=self.gone)
+        raise Problem(404, "Not found.")
+
+    def comic_data(self, path, query):
+        comic = self.server.studio.comic
+        if path == "/api/comic/read":
+            code = language(query.get("language", ""))
+            return {"words": comic.read(self.body(30 * 1024 * 1024), code or "en")}
+        try:
+            size, frames = int(self.headers.get("Content-Length", "")), int(query["frames"])
+        except (KeyError, ValueError):
+            raise Problem(400, "Missing length.") from None
+        if not 0 < frames <= LONGEST * FPS or size > 1024 ** 3:
+            raise Problem(413, "That video is too long. Keep it under ten minutes.")
+        return comic.film(self.rfile, frames, size)
 
     def window(self, query):
         data = self.body(WINDOW * 4)
@@ -309,6 +348,7 @@ class Handler(BaseHTTPRequestHandler):
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 64  # a page asks for all its files at once
 
     def __init__(self, port, studio):
         super().__init__(("127.0.0.1", port), Handler)

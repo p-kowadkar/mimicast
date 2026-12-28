@@ -6,7 +6,7 @@
   history.replaceState(null, "", location.pathname);
 
   async function call(path, body, { signal, keepalive } = {}) {
-    const binary = body instanceof Float32Array;
+    const binary = body instanceof Float32Array || body instanceof Blob;
     const reply = await fetch(path, {
       method: body === undefined ? "GET" : "POST", signal, keepalive,
       headers: { "X-Studio-Token": token, ...(body !== undefined && { "Content-Type": binary ? "application/octet-stream" : "application/json" }) },

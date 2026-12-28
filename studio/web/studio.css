@@ -39,3 +39,28 @@ input[type=range] { accent-color: var(--lamp); min-width: 90px; }
 #lines select { padding: 4px 8px; max-width: 150px; }
 @media (max-width: 760px) { .columns { grid-template-columns: 1fr; } main, header { padding-left: 16px; padding-right: 16px; } #cover { position: static; } .stage { aspect-ratio: auto; } .stage:has(#cover:not([hidden])) canvas { display: none; } }
 .card > label.tick { display: flex; gap: 9px; align-items: baseline; }
+
+nav { display: flex; gap: 14px; }
+nav a { color: var(--dim); text-decoration: none; }
+nav a:hover, nav a[aria-current] { color: var(--ink); }
+nav a[aria-current] { border-bottom: 2px solid var(--lamp); }
+#comic .card + .card { margin-top: 18px; }
+#comic #people input { flex: 1; min-width: 0; }
+#comic #people select { max-width: 46%; }
+#comic #people button { padding: 8px 10px; }
+#panels { list-style: none; margin: 0; padding: 0; }
+#panels > li:not(.none) { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; padding: 16px 0; border-top: 1px solid var(--line); }
+#panels > li.now { box-shadow: -4px 0 0 var(--lamp); }
+#panels canvas { max-width: 170px; max-height: 240px; border-radius: 5px; background: #fff; cursor: crosshair; display: block; }
+#panels .row { gap: 8px; margin-bottom: 10px; }
+#panels .row b { min-width: 24px; }
+#panels button, #panels select, #panels .row input { padding: 5px 9px; }
+#panels input[type=number] { width: 76px; }
+#panels .line { display: grid; gap: 7px; padding: 10px 0; border-top: 1px dashed var(--line); }
+#panels .line .row { margin: 0; }
+#panels textarea { width: 100%; resize: vertical; background: var(--page); min-height: 42px; }
+#panels .unsure select:first-child { border-color: var(--lamp); }
+dialog { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; max-width: 92vw; max-height: 94vh; }
+dialog::backdrop { background: rgb(0 0 0 / .7); }
+dialog canvas { display: block; max-width: 100%; max-height: 68vh; margin-bottom: 14px; cursor: crosshair; touch-action: none; }
+@media (max-width: 560px) { #panels > li:not(.none) { grid-template-columns: 1fr; } }
