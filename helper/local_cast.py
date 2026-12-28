@@ -1,5 +1,6 @@
 """Local casting uses explicit caption labels and the viewer's corrections only."""
 import hashlib
+import html
 import json
 import re
 from collections import Counter
@@ -13,10 +14,35 @@ SOUND_LABELS = {
     "music", "applause", "laughter", "sighs", "laughs", "gasps", "screams",
     "panting", "gasping", "sighing", "laughing", "screaming", "sobbing", "coughing",
 }
+VOICE = re.compile(r"<v(?:\.[^\s<>]+)?\s+([^<>]{1,100})>")
+
+
+def voice_label(text):
+    """A WebVTT cue can repeat a voice tag across wraps. Leave shared cues to turns."""
+    chunks = VOICE.split(text)
+    if chunks[0] or len(chunks) == 1:
+        return ""
+    name = ""
+    for raw, words in zip(chunks[1::2], chunks[2::2]):
+        person = " ".join(html.unescape(raw).split())
+        if (not person or len(person) > 100 or person.casefold() in SOUND_LABELS
+                or not any(c.isalpha() for c in person) or "<" in person or ">" in person
+                or (name and person.casefold() != name.casefold())):
+            return ""
+        if "<v" in words:
+            return ""
+        spoken, _, outside = words.partition("</v>")
+        spoken = re.sub(r"<[^>]*>|\[[^\]]*\]|\([^)]*\)|【[^】]*】|（[^）]*）", "", spoken)
+        if outside.strip() or not any(c.isalnum() for c in spoken):
+            return ""
+        name = name or person
+    return name
 
 
 def label(text):
     text = re.sub(r"^(?:(?:>>|[-–])\s*)?", "", text.strip())
+    if text.startswith("<v"):
+        return voice_label(text)
     match = casting.LABEL.match(text) or re.match(r"([^:：\n]{1,25})[:：]\s*", text)
     if not match or not text[match.end():].strip():
         return ""
@@ -47,6 +73,16 @@ def from_captions(body):
     return {"names": names, "lines": parts, "voices": {}, "series": body["title"]}
 
 
+def missing_voice(cast, body):
+    for line in body["lines"]:
+        if "<v" in line["text"]:
+            name = label(line["text"])
+            who = cast["lines"][str(line["index"])][0]
+            if name and (who == "0" or cast["names"][who].casefold() != name.casefold()):
+                return True
+    return "0" in cast["names"] and any("<v" in line["text"] for line in body["original"])
+
+
 class LocalCasts(CastFiles):
     def __init__(self, folder, speech, config):
         super().__init__(folder / "local")
@@ -64,9 +100,15 @@ class LocalCasts(CastFiles):
             self.speech.require(self.config()["local_voice"])
             cast = self.saved(video)
             hit = bool(cast and cast["mark"] == mark)
+            current = None
             # Only discard a cached guess if we know the viewer never edited this cast.
             if hit and cast.get("edited") is False:
                 hit = not any(name.casefold() in SOUND_LABELS for name in cast["names"].values())
+                # Older versions kept these tags in the script but missed their names.
+                if hit and missing_voice(cast, body):
+                    current = from_captions(body)
+                    hit = current["lines"] == cast["lines"] and all(
+                        cast["names"].get(i) == name for i, name in current["names"].items())
             replace_active = not hit
             if replace_active:
                 # The active file stays compatible with 0.3.0. Older casts have no
@@ -79,7 +121,7 @@ class LocalCasts(CastFiles):
                 hit = bool(cast and cast["mark"] == mark)
                 if not hit:
                     trace.mark("labels_start")
-                    cast = {**from_captions(body), "mark": mark, "edited": False, "fixed": {}}
+                    cast = {**(current or from_captions(body)), "mark": mark, "edited": False, "fixed": {}}
             register = "parts" in body and (body["parts"] or cast.get("turn_keys"))
             if register:
                 self.register(cast, body["parts"])

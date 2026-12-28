@@ -151,6 +151,32 @@ class CastTest(unittest.TestCase):
         for text in ("[door opens] Hello.", "[MUSIC]", "12:30", ">> Hello", "Nothing here."):
             self.assertEqual(label(text), "")
 
+    def test_single_webvtt_voices_are_labels_even_without_a_second_turn(self):
+        body = script("<v Mira>Hello.</v>", "<v.soft Tomas>Wait!", "<v MIRA>Go</v> <v Mira>now.</v>",
+                      "Yes.", "Who?", original=["", "", "", "<v Tomas>はい", ""])
+        cast = self.casts.begin(body, self.trace)
+        self.assertEqual([p["name"] for p in cast["characters"] if p["lines"]],
+                         ["Unlabelled", "Mira", "Tomas"])
+        self.assertEqual([v[0] for v in cast["lines"].values()], ["1", "2", "1", "2", "0"])
+        self.assertEqual(label("<v アキ><i>こんにちは</i>"), "アキ")
+        self.assertEqual(label("<v Min &amp; Jo>Ready?"), "Min & Jo")
+        for text in ("<v Mira>Hi.</v> <v Tomas>Bye.", "Wait. <v Tomas>Bye.",
+                     "<v Mira>Hi.</v> Unknown.", "<v Mira></v>", "<v Mira>[sighs]</v>",
+                     "<v Music>Noise.", "<v >Why?", "<v Mira><v Tomas>Yes."):
+            self.assertEqual(label(text), "", text)
+
+    def test_only_refresh_unedited_casts_missing_the_voice_tag(self):
+        body = script("<v Mira>Hello.", "TOMAS: Wait.")
+        with patch("local_cast.label", return_value=""):
+            self.casts.begin(body, self.trace)
+            stale = self.casts.saved("episode")
+        fresh = self.casts.begin(body, self.trace)
+        self.assertEqual(fresh["lines"]["0"][0], "1")
+        self.assertEqual(self.casts.begin(body, self.trace), fresh)
+        self.casts.store(self.casts.path("episode"), stale)
+        changed = self.casts.edit({"video": "episode", "who": "u1", "line": 0})
+        self.assertEqual(self.casts.begin(body, self.trace), changed)
+
     def test_sound_directions_do_not_create_people_or_hide_original_labels(self):
         body = script("Panting: Wait!", "[PANTING] Here.", ">> Gasping：Go!", "Ling: OK.",
                       original=["（アキ）待って", "", "", ""])

@@ -242,6 +242,12 @@ s = helper.make_server(0, "", "parts-test", local=Voices()); print("port", s.ser
     await wait(170);
     return m.body;
   };
+  const solo = youtube({ port, token: "parts-test", video: "solo" });
+  t.after(() => solo.close());
+  solo.choose("solo.vtt", "WEBVTT\n\n00:01.000 --> 00:03.000\n<v Mira>Ready?</v>\n\n00:03.000 --> 00:05.000\n<v.loud Jo>Yes!\n\n00:05.000 --> 00:07.000\n<v Mira>Go.");
+  await until(() => clips(solo).length === 3, 3000, "three single speakers");
+  assert.deepEqual(clips(solo).sort(), [[0, "1", "Ready?"], [1, "2", "Yes!"], [2, "1", "Go."]]);
+
   const input = file(TWO, "MIRA: Later.");
   const p = await startPage("untimed", input);
   const initial = clips(p);
