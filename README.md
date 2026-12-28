@@ -1,12 +1,38 @@
 # Mimicast
 
-Watch a captioned video dubbed into a language you choose. YouTube works by default. On other sites you can enable the extension for that host. Mimicast usually prepares about 15 seconds of speech ahead and plays each line when its caption is due. At faster playback speeds or when voices take longer to generate, it can prepare up to 60 seconds of video ahead. You can start with no API key and no saved audio.
+Dub a video into a language you choose, or turn your own comic panels into a narrated video. **Mimicast 0.6.0** runs locally without an API key or pre-generated clips.
+
+| What you want | Where to start | Tradeoff |
+|---|---|---|
+| Watch a captioned video in the original player | [Chrome extension](#set-up-the-extension-on-macos) | Quick start. The entire soundtrack gets quieter during speech. |
+| Keep background sounds or watch without captions | [Studio player](#start-studio-on-macos) | Plays a selected tab or file with a 14-second buffer by default. Dialogue separation and transcription can make mistakes. |
+| Make a video from original or authorized pages | [Manga to video](studio/README.md#manga-to-video) | Review panel order, words and speakers. The camera moves across still art. |
 
 **Local** uses installed system voices. Casting, optional translation and speech stay on your computer. The video site still needs its normal connection. **Sarvam** is an optional online mode that sends captions and dialogue to [Sarvam](https://docs.sarvam.ai) and can incur charges. Mimicast never switches to it automatically.
 
-I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
+## Start Studio on macOS
 
-Local recognizes caption labels, including multiple speakers within a single cue, and keeps your manual corrections. It can adjust pace and volume to the line. Automatic recognition from sound is a separate [experiment](benchmarks/README.md#corrections-as-speaker-references). The extension does not capture tab audio or use a microphone.
+Studio runs independently of the browser extension. Use Chrome or Edge. Set up the [local models](benchmarks/README.md#start-on-macos) once with Python 3.12 and uv. These commands download dependencies and model files. Review the model terms before use.
+
+```sh
+git clone https://github.com/p-kowadkar/mimicast
+cd mimicast
+(cd benchmarks && uv venv --python 3.12 && uv pip install -r requirements.txt && .venv/bin/python prepare.py)
+benchmarks/.venv/bin/python studio/studio.py
+```
+
+For subsequent runs, use the last command from the project root. Open the private link printed by the server. It listens on `127.0.0.1:8770`. Keep the link to yourself.
+
+- **Watch** -- choose a target language and open a file or explicitly share a tab with audio. Stop any extension dub on that tab first. Without captions, Studio can listen for Japanese, Korean, English or Chinese. For spoken Hindi, supply captions. Hindi output works with an installed voice and the required translation packs.
+- **Make a video** -- choose **Manga to video**, import your pages, review the words and assign speakers. Choose camera motion, preview the voices, then save a project or export an MP4. Automatic text recognition needs the Mac developer tools. Export needs ffmpeg and ffprobe.
+
+Read the [Studio guide](studio/README.md) for tab synchronization, editing, and playback limits. Studio keeps the playback buffer and speaker references in memory for the session. It does not send recorded sound to a cloud provider. MP4 export uses temporary files.
+
+## How the extension works
+
+YouTube works by default. On other sites, enable the extension for the current host. The extension usually prepares 15 seconds of speech ahead and can prepare up to 60 seconds at higher speeds or when synthesis takes longer.
+
+Local recognizes caption labels, including multiple speakers within a single cue, and keeps your manual corrections. It can adjust pace and volume to the line. Studio also uses [speaker matching](benchmarks/README.md#speaker-grouping-across-windows) from audio. Similar voices can still get mixed up. The extension does not capture tab audio or use a microphone.
 
 | Checked | How |
 |-|-|
@@ -18,7 +44,7 @@ Local recognizes caption labels, including multiple speakers within a single cue
 | YouTube transcript fallback | Local playback in Chrome on anime and a Korean drama. Both transcript layouts have automated tests. |
 | **Not yet:** listening through a complete show or testing Windows | Needs a first run |
 
-## Set it up on macOS
+## Set up the extension on macOS
 
 **Upgrading?** Restart the helper, reload the unpacked extension and refresh open video tabs. If you’re coming from 0.2.1, Mimicast starts in Local even if a key exists. Your Sarvam settings, casts and clips stay in place. Choose Sarvam explicitly to use them again.
 
@@ -152,13 +178,13 @@ Sarvam needs matching captions and a compatible voice for the language you choos
 - In Sarvam mode, `helper/casting.py` asks the chat model for characters, then speakers and moods in groups of 50 lines. It uses the original captions and measures the depth of each Sarvam voice. Moods can change pace, pitch, loudness, temperature and punctuation.
 - `extension/lib/dubber.js` books each line with the browser's audio clock, a second or so early. A line that's too long is sped up by at most 1.25x by default, with a selectable limit up to 1.5x. If that isn't enough, its end is cut so the next line starts on time.
 
-## What it can't do
+## Extension limitations
 
-- Live streams, or videos with no captions
-- Remove only the original voices. A video has one volume, so music and effects go quiet under each line too
-- Recreate the original acting. Pace and volume changes can miss the emotion
-- Access protected streams, read burned-in captions or reliably detect all embedded ads
-- Good automatic captions. They arrive in fragments, so expect a choppy dub
+- The extension needs timed captions. Use Studio to listen for speech when there are none.
+- The extension controls one video volume, so music and effects go quiet under each line too.
+- Pace and volume changes can miss the emotion of the original acting.
+- Protected streams, burned-in captions and unmarked ads can prevent dubbing.
+- Automatic captions can arrive in fragments and make the dub choppy.
 
 ## Run the tests
 
@@ -167,6 +193,13 @@ python3 -m unittest discover -s tests
 (cd tests && npm ci && npm test)
 node --test benchmarks/*.test.js
 (cd benchmarks && python3 -m unittest test_first_watch test_timeline)
+```
+
+With the Studio environment installed, run the complete audio and Studio suites as well.
+
+```bash
+(cd benchmarks && .venv/bin/python -m unittest discover)
+(cd studio && ../benchmarks/.venv/bin/python -m unittest discover -s tests && node --test tests/*.test.js)
 ```
 
 The page tests need Node 22 or newer. They use temporary ports and a fake provider. To check real speech with two installed English voices on a Mac, run `python3 benchmarks/local_watch.py`. See the [benchmark setup](benchmarks/README.md) for optional audio analysis.

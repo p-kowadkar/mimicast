@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mimicast",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Dub captioned YouTube videos and HTML5 players on sites you enable. Use installed voices and optional offline translation.",
   "minimum_chrome_version": "116",
   "permissions": ["storage", "activeTab", "scripting"],

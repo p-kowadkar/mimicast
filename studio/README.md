@@ -7,13 +7,12 @@ To watch, you share a tab or open a video file, and it plays here a few seconds 
 over the show's own music and effects. The extension can only turn a video down, so its music goes quiet
 too. The studio separates the dialogue instead.
 
-Everything runs on this computer. There's no key, no cloud fallback and no recording. Sound and picture
+Processing runs on this computer. Studio uses no cloud API key or remote inference. Sound and picture
 wait in memory and are cleared when you stop, close the page or leave it unattended for 90 seconds.
 
 ## Start on macOS
 
-The studio uses the Python environment and models from the [tab benchmark](../benchmarks/README.md).
-Set those up once, then from the project root run
+Follow the [Studio setup](../README.md#start-studio-on-macos) once. For later visits, from the project root run
 
 ```sh
 cd studio
@@ -72,11 +71,9 @@ Open **Manga to video** at the top. Use pages you made or have permission to use
    **Save project** keeps your work, pictures included, in one file.
 
 It moves a camera over the drawings. It doesn't animate the characters, remove the lettering in the
-bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. Hindi has one
-Mac voice, so everybody shares it.
+bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. If only one voice is installed for a language, everybody shares it.
 
-The page draws the preview and the saved video with the same code. Every shot is a whole number of
-frames, so sound can't drift from picture. Pictures and voices stay in memory. The video passes through
+The preview and export use the same drawing code. Each shot lasts a whole number of frames for consistent timing. Pictures and voices stay in memory. The video passes through
 a temporary folder while ffmpeg joins it, and that folder is deleted straight after.
 
 ## How watching stays together
