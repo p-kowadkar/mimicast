@@ -125,6 +125,53 @@ class CastTest(unittest.TestCase):
         self.assertEqual(again.begin(script("One.", "Different."), self.trace)["lines"]["1"][0], "0")
         self.assertEqual(again.view("unseen"), {"state": "none"})
 
+    def test_switching_tracks_keeps_independent_edits_across_restarts(self):
+        full = script("JO: Leave.", "SUE: Now.", "JO: Yes.")
+        transcript = script("Leave now.", "Yes.")
+        cast = self.casts.begin(full, self.trace)
+        self.casts.edit({"video": "episode", "who": "1", "voice": cast["voices"][2]["id"]})
+        fixed = self.casts.edit({"video": "episode", "who": "1", "line": 1})
+        other = self.casts.begin(transcript, self.trace)
+        self.assertEqual(other["lines"]["1"][0], "0")
+        self.assertEqual(other["characters"][0]["voice"], cast["voices"][0]["id"])
+        corrected = self.casts.edit({"video": "episode", "who": "u1", "line": 1})
+        again = LocalCasts(self.folder, installed(), lambda: {"local_voice": ""})
+        self.assertEqual(again.begin(full, self.trace), fixed)
+        self.assertEqual(again.begin(transcript, self.trace), corrected)
+        self.assertEqual(again.view("episode"), corrected)
+        latest = again.edit({"video": "episode", "who": "u1", "line": 0})
+        self.assertEqual(again.begin(full, self.trace), fixed)
+        self.assertEqual(again.begin(transcript, self.trace), latest)
+        self.assertEqual(again.begin({**transcript, "video": "other"}, self.trace), other)
+        for path in self.folder.rglob("*.json"):
+            self.assertNotIn("Leave", path.read_text())
+
+    def test_legacy_line_only_correction_survives_missing_original(self):
+        full = script("Hello.", "Welcome.", original=["（アキ）はい", "（ユキ）こんにちは"])
+        self.casts.begin(full, self.trace)
+        # 0.3.0 persisted a reassignment directly in lines with no edit flag.
+        old = self.casts.saved("episode")
+        old = {key: old[key] for key in ("mark", "series", "names", "voices", "lines")}
+        old["lines"]["1"][0] = "1"
+        self.casts.store(self.casts.path("episode"), old)
+        missing = self.casts.begin({**full, "original": []}, self.trace)
+        self.assertEqual(missing["lines"]["1"][0], "0")
+        self.assertEqual(self.casts.begin(full, self.trace)["lines"]["1"][0], "1")
+
+    def test_unedited_variants_do_not_accumulate(self):
+        for i in range(5):
+            self.casts.begin(script(f"Line {i}."), self.trace)
+        self.assertEqual(list(self.folder.rglob("*.json")), [self.casts.path("episode")])
+
+    def test_failed_archive_leaves_the_active_corrections_intact(self):
+        self.casts.begin(script("First.", "Second."), self.trace)
+        fixed = self.casts.edit({"video": "episode", "who": "u1", "line": 0})
+        with patch.object(self.casts, "store", side_effect=OSError("disk full")) as save:
+            with self.assertRaises(OSError):
+                self.casts.begin(script("New transcript."), self.trace)
+        self.assertNotEqual(save.call_args[0][0], self.casts.path("episode"))
+        self.assertEqual(self.casts.view("episode"), fixed)
+
     def test_invalid_corrections_do_not_mutate_the_cast(self):
         view = self.casts.begin(script("Hi."), self.trace)
         for change in ({"line": -1}, {"voice": "unknown"}, {"who": "nobody", "line": 0}):
@@ -208,6 +255,19 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual((cloud["speaker"], cloud["language_code"]), ("original", "hi-IN"))
         self.assertEqual(self.ask("/settings", {"provider": "local"})["local_voice"], choice)
         self.assertEqual(self.ask("/clip", self.line)[1], "1")
+
+    def test_voice_and_clip_restored_after_an_alternate_transcript(self):
+        body = {**script("JO: Some dialogue."), "provider": "local"}
+        cast = self.ask("/cast", body)
+        voice = cast["voices"][2]["id"]
+        self.ask("/cast/edit", {"video": "episode", "provider": "local", "who": "1", "voice": voice})
+        self.assertEqual(self.ask("/clip", {**self.line, "who": "1"})[1], "0")
+        self.ask("/cast", {**script("Some dialogue."), "provider": "local"})
+        self.assertEqual(self.ask("/clip", {**self.line, "who": "0"})[1], "0")
+        restored = self.ask("/cast", body)
+        self.assertEqual(restored["characters"][0]["voice"], voice)
+        self.assertEqual(self.ask("/clip", {**self.line, "who": "1"})[1], "1")
+        self.assertEqual(self.local.speak.call_count, 2)
 
     def test_stale_and_unspecified_requests_rejected_before_work(self):
         self.server.studio.key = "unused"

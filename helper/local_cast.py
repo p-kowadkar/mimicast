@@ -46,6 +46,11 @@ class LocalCasts(CastFiles):
         super().__init__(folder / "local")
         self.speech, self.config = speech, config
 
+    def version_path(self, video, mark):
+        if not isinstance(mark, str) or not re.fullmatch(r"[0-9a-f]{64}", mark):
+            raise SpeechError(500, "The local cast has an invalid caption identifier.")
+        return self.path(video).with_suffix("") / f"{mark}.json"
+
     def begin(self, body, trace):
         video = body["video"]
         mark = hashlib.sha256(json.dumps([body["lines"], body["original"]], sort_keys=True).encode()).hexdigest()
@@ -53,10 +58,18 @@ class LocalCasts(CastFiles):
             self.speech.require(self.config()["local_voice"])
             cast = self.saved(video)
             hit = bool(cast and cast["mark"] == mark)
-            # Re-reading the same labels is deterministic. Keep edits even on a recast.
             if not hit:
-                trace.mark("labels_start")
-                cast = {**from_captions(body), "mark": mark}
+                # The active file stays compatible with 0.3.0. Older casts have no
+                # edit flag, so any of them could contain a manual line assignment.
+                if cast and cast.get("edited", True):
+                    previous = self.version_path(video, cast["mark"])
+                    previous.parent.mkdir(exist_ok=True)
+                    self.store(previous, cast)
+                cast = self.load(self.version_path(video, mark), None)
+                hit = bool(cast and cast["mark"] == mark)
+                if not hit:
+                    trace.mark("labels_start")
+                    cast = {**from_captions(body), "mark": mark, "edited": False}
                 self.store(self.path(video), cast)
             result = self.render(cast)
             trace.mark("ready", hit=hit, calls=0)
@@ -100,6 +113,7 @@ class LocalCasts(CastFiles):
                 cast["lines"][str(body["line"])][0] = who
             else:
                 raise SpeechError(400, "Choose a line in this script.")
+            cast["edited"] = True
             self.store(self.path(video), cast)
             return self.render(cast)
 
