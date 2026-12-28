@@ -31,7 +31,7 @@ def _match(history, sample, new_id):
     return ranked[0]
 
 
-def follow(spans, feature, *, observe=1.5, lookback=None, labels=None, edits=None):
+def follow(spans, feature, *, observe=1.5, lookback=None, labels=None, edits=None, matcher=_match):
     """Known chronological spans in seconds. Only use a completed line for later matches."""
     labels, edits = labels or {}, edits or {}
     answers, history = [], []
@@ -49,7 +49,7 @@ def follow(spans, feature, *, observe=1.5, lookback=None, labels=None, edits=Non
         if not overlap and cutoff - start >= .35:
             sample = _unit(feature(start, cutoff))
             if person is None and sample is not None:
-                person = _match(history, sample, f"anonymous:{i}")
+                person = matcher(history, sample, f"anonymous:{i}")
         answers.append(person)
         # The tail can help the next speaker decision, never the decision just made.
         if person is not None and sample is not None and i + 1 < len(spans):

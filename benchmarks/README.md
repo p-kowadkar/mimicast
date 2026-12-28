@@ -112,6 +112,46 @@ to vary the available seconds and `--offset-ms` to shift the caption times.
 - `feature_p50_ms` measures median audio preprocessing and embedding time per
   sample. It excludes waiting for speech, matching, synthesis and playback.
 
+## Speaker profiles and changes inside a caption
+
+From `benchmarks/`, use the prepared local models and fresh macOS speech.
+
+```sh
+.venv/bin/python -m unittest test_profiles
+.venv/bin/python profiles.py --mix-only
+.venv/bin/python profiles.py
+.venv/bin/python profiles.py --observe 1
+```
+
+For each of the same four scenes, compare the noisy mix and isolated dialogue.
+Both use known turn times. Each decision gets up to the first 1.5 seconds
+by default. The script cuts the audio **before** separation and pads with
+silence, so the separator cannot use the next word outside the cutoff.
+Later matches can use completed turns. The `combined` vector gives equal
+weight to the character and speaker models and requires both to be usable.
+
+- `nearest` uses the closest earlier example. `mean` uses each group's
+  normalized average. Both start a new group below 0.45 cosine similarity.
+- `cautious` uses the mean and leaves a turn unresolved within 0.10 below
+  that cutoff or when the top two scores differ by less than 0.05.
+  `relaxed` uses the same rules at 0.30. The cutoffs are experimental.
+- `joined` counts pairs of different speakers given the same voice.
+  `split` counts same-speaker pairs given different voices. `unknown_pairs`
+  counts pairs with at least one unresolved turn. Check these alongside
+  `grouped`, `assigned` and `kept` before accepting a higher match rate.
+- `extract_p50_ms` measures both models together per distinct input,
+  including any separation. It excludes waiting for audio and playing a dub.
+
+The separate `offline` row uses the whole scene, including future audio.
+It counts a change if adjacent non-overlapping turns of at least 350 ms
+have different speakers. Each detected onset can match one true change
+within 350 ms. `inside_cues` counts proposed changes when each successive
+pair of lines shares a caption, including pairs from the same speaker.
+`exact_cues / total_cues` checks all changes within each such caption
+with no misses or extras.
+`diarization_s` excludes separation. None of these retrospective results
+feed the turn matcher or the player.
+
 ## Repeatable checks
 
 In another terminal, from `benchmarks/`, with the server running and Node installed,
