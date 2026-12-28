@@ -20,7 +20,7 @@
 
   function fresh(video) {
     return { video, state: "idle", lines: [], source: "", language: "", original: null, hearing: null, title: "", channel: "",
-      provider: "", choice: "", cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, leftover: "", trace: null, from: null };
+      provider: "", choice: "", cast: null, edits: new Map(), saving: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, leftover: "", trace: null, from: null };
   }
 
   // ---- messages ----------------------------------------------------------------------------
@@ -251,17 +251,39 @@
     });
   }
 
-  async function editCast(change, touched) {
+  // Corrections go to the helper one at a time, in the order they were made, so an older answer can't undo a
+  // newer choice. Changing your mind while one is on its way replaces it. None start during a cast, which could
+  // number the people differently.
+  function editCast(change) {
     const mine = show;
-    const { provider, choice } = mine;
-    const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...change } });
-    if (mine.choice !== choice) return; // an answer about voices no longer in use
-    if (reply.status === 409) return switched(mine);
-    if (!reply.ok) { mine.problem = reply.error; return; }
-    mine.cast = reply.data;
-    for (const unit of mine.dubber?.units || []) [unit.who, unit.mood] = mine.cast.lines[unit.index] || [unit.who, unit.mood];
-    mine.dubber?.recast(touched);
-    drawCast();
+    if (!mine.cast || mine.state === "reading") return;
+    const key = "line" in change ? `line ${change.line}` : `voice ${change.who}`;
+    mine.edits.delete(key);
+    mine.edits.set(key, change);
+    mine.saving ||= saveEdits(mine).finally(() => { mine.saving = null; });
+  }
+
+  async function saveEdits(mine) {
+    const { provider } = mine;
+    let latest = null;
+    while (mine.edits.size) {
+      const [key, change] = mine.edits.entries().next().value;
+      mine.edits.delete(key);
+      const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...change } });
+      if (reply.status === 409) {
+        mine.edits.clear();
+        return switched(mine);
+      }
+      if (reply.ok) latest = reply.data;
+      else mine.problem = `That change wasn't saved: ${reply.error}`;
+    }
+    if (latest) {
+      const voices = (cast) => new Map(cast.characters.map((c) => [c.id, c.voice]));
+      const [before, after] = [voices(mine.cast), voices(latest)];
+      mine.cast = latest;
+      mine.dubber?.assign(performed(mine), (unit) => before.get(unit.who) !== after.get(unit.who));
+    }
+    if (show === mine) drawCast(); // also puts a menu back when its change wasn't saved
   }
 
   // ---- starting and stopping -----------------------------------------------------------------
@@ -272,7 +294,7 @@
       mine.dubber.stop();
       Object.assign(mine, { dubber: null, state: "idle" });
     }
-    mine.problem = SWITCHED;
+    if (mine.state !== "reading") mine.problem = SWITCHED; // a new dub asks for itself
     draw();
   }
 
@@ -300,6 +322,7 @@
     mine.from = position(mine);
     draw();
     try {
+      await mine.saving; // corrections belong to the cast they were made on, so they land before it can change
       const helper = await askHelper({ type: "status" });
       if (!helper.ok) throw new Error(helper.error);
       mine.trace.stage("helper_ready");
@@ -451,7 +474,7 @@
     if (!line) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    editCast({ line: line.index, who: person.id }, (unit) => unit.index === line.index);
+    editCast({ line: line.index, who: person.id });
   }, true);
 
   copy.addEventListener("click", async () => {
@@ -518,7 +541,7 @@
       make("span", row, { textContent: `${person.name} (${person.lines})`, title: `${person.name}, ${person.lines} lines` });
       const voice = make("select", row, { title: `${person.name}'s voice` });
       listVoices(voice, show.cast.voices, person.voice);
-      voice.addEventListener("change", () => editCast({ who: person.id, voice: voice.value }, (unit) => unit.who === person.id));
+      voice.addEventListener("change", () => editCast({ who: person.id, voice: voice.value }));
     }
   }
 
