@@ -10,6 +10,7 @@ import numpy as np
 import shared  # noqa: F401
 from languages import TranslationError, base, translate
 from local_cast import label
+from listen import Listener
 from shared import Problem, Stale
 from voices import Cast
 
@@ -45,7 +46,7 @@ class Tape:
 
 
 class Watch:
-    def __init__(self, split, people, speech, source, target, translator=translate):
+    def __init__(self, split, people, speech, source, target, ears=None, translator=translate):
         self.split, self.people, self.speech, self.translator = split, people, speech, translator
         self.cast = Cast()
         self.state = threading.RLock()
@@ -54,6 +55,7 @@ class Watch:
         self.generation = -1
         self.closed = False
         self.speak_in(source, target)
+        self.ears, self.listener, self.serial = ears, None, 0
         self.begin(0, 0)
 
     def speak_in(self, source, target):
@@ -73,6 +75,8 @@ class Watch:
             self.tail = None
             self.dialogue = Tape(start)
             self.lines = {}
+            self.origin = start
+            self.fresh = True
 
     def current(self, generation):
         if self.closed or generation != self.generation:
@@ -104,7 +108,7 @@ class Watch:
                 self.dialogue.write(start + HOP, self.tail[0])
             return out
 
-    def captions(self, generation, cues):
+    def captions(self, generation, cues, source=""):
         """Give timed captions a speaker, a delivery and words in the dub language."""
         with self.reading:
             with self.state:
@@ -128,11 +132,47 @@ class Watch:
             found = {r["id"]: r for r in others}
             if rows:
                 found.update((r["id"], r) for r in self.people.annotate(heard, rows, start=first / RATE))
-            return self.finish(generation, cues, [found[c["id"]] for c in cues], self.source or self.target)
+            rows = [{**found[c["id"]], "language": source or self.source or self.target} for c in cues]
+            return self.finish(generation, cues, rows)
 
-    def finish(self, generation, spans, rows, source):
+    def listen(self, generation, over=False):
+        """Lines heard since the last call, for a show without captions."""
+        with self.reading:
+            with self.state:
+                self.current(generation)
+                heard, first = self.dialogue.data.copy(), self.dialogue.start
+                if not self.listener:
+                    self.listener = Listener(self.ears, self.source)
+                if self.fresh:
+                    self.listener.restart(self.origin)
+                    self.fresh = False
+            spans, rows = [], []
+            found = self.listener.listen(heard, first, over)
+            for line, after in zip(found, [*found[1:], None]):
+                if line["language"] == self.target:
+                    continue  # already in the viewer's language, in the actor's own voice
+                a, b = line["start"] - first, line["end"] - first
+                level = float(np.mean(heard[a:b] ** 2))
+                self.serial += 1
+                ident = f"h{generation}-{self.serial}"
+                until = min(line["end"] / RATE + 1, after["start"] / RATE if after else np.inf)
+                spans.append({"id": ident, "start": line["start"] / RATE, "end": line["end"] / RATE,
+                              "room": max(.3, until - line["start"] / RATE)})
+                rows.append({"id": ident, "text": line["text"], "start": a / RATE, "end": b / RATE,
+                             "heard": (line["start"], line["end"]), "language": line["language"],
+                             "emotion": line["emotion"], "event": line["event"],
+                             "dbfs": 10 * np.log10(level) if level > 1e-8 else -80.0})
+            if not rows:
+                return []
+            return self.finish(generation, spans, self.people.annotate(heard, rows, start=first / RATE))
+
+    def finish(self, generation, spans, rows):
+        texts = [""] * len(rows)
         try:
-            texts = self.translator([r["text"] for r in rows], source, self.target)
+            for source in dict.fromkeys(r["language"] for r in rows):
+                mine = [i for i, r in enumerate(rows) if r["language"] == source]
+                for i, text in zip(mine, self.translator([rows[i]["text"] for i in mine], source, self.target)):
+                    texts[i] = text
         except TranslationError as error:
             raise Problem(503, str(error)) from None
         voices = self.speech.backend(self.target).voices
@@ -142,7 +182,8 @@ class Watch:
             for span, row, text in zip(spans, rows, texts):
                 self.cast.join(row["who"])
                 line = {"id": span["id"], "start": span["start"], "end": span["end"], "room": span["room"],
-                        "who": row["who"], "mood": row["mood"], "text": text, "source": row["text"]}
+                        "who": row["who"], "mood": row["mood"], "text": text, "source": row["text"],
+                        "language": row["language"]}
                 self.lines[line["id"]] = {**line, "heard": row["heard"]}
                 result.append({**line, "voice": self.cast.voice(line["who"], self.target, voices)})
             while len(self.lines) > 400:

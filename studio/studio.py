@@ -4,6 +4,7 @@
 """
 import argparse
 import json
+import re
 import secrets
 import select
 import socket
@@ -17,6 +18,7 @@ from shared import HERE, MODELS, ROOT, Problem
 
 import numpy as np
 
+from listen import LANGUAGES, Ears
 from speech import Cancelled
 from voices import Speech
 from watch import HOP, RATE, WINDOW, Watch
@@ -43,6 +45,7 @@ class Models:
             from engine import Separator
             self.split = Separator()
             self.split(np.zeros(WINDOW, np.float32))
+            self.ears = Ears()
         except Exception:
             # Missing packages, files and devices all end the same way for the viewer.
             self.error = "The local audio models aren't ready. Follow the setup steps in studio/README.md."
@@ -67,7 +70,7 @@ class Studio:
         if self.models.error:
             raise Problem(503, self.models.error)
         watch = self.make(self.models.split, self.models.people(), self.speech,
-                          text(body, "source", 12, empty=True), text(body, "target", 12))
+                          text(body, "source", 12, empty=True), text(body, "target", 12), self.models.ears)
         with self.lock:
             if self.watch and self.clock() - self.seen < IDLE and not body.get("replace"):
                 raise Problem(409, "The studio is already playing in another tab.")
@@ -102,7 +105,7 @@ class Studio:
 
     def status(self):
         return {"ready": self.models.ready.is_set() and not self.models.error, "error": self.models.error,
-                "languages": self.speech.languages()}
+                "languages": self.speech.languages(), "listens": list(LANGUAGES)}
 
 
 def text(body, key, limit, empty=False):
@@ -122,6 +125,12 @@ def whole(value, high=2 ** 40):
     if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= high:
         raise Problem(400, "Expected a whole number in range.")
     return value
+
+
+def language(code):
+    if not re.fullmatch(r"([a-z]{2,3})?", code):
+        raise Problem(400, "Choose a supported language.")
+    return code
 
 
 def cues(body):
@@ -243,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
             return studio.open(body)
         if url.path == "/api/stop":
             return studio.stop(body.get("session"))
-        action = {"/api/ping": self.ping, "/api/jump": self.jump, "/api/captions": self.captions,
+        action = {"/api/ping": self.ping, "/api/jump": self.jump, "/api/captions": self.captions, "/api/listen": self.listen,
                   "/api/clip": self.clip, "/api/cast": self.cast}.get(url.path)
         if not action:
             raise Problem(404, "Not found.")
@@ -274,8 +283,13 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def captions(watch, body):
-        lines = watch.captions(whole(body.get("generation")), cues(body))
+        lines = watch.captions(whole(body.get("generation")), cues(body), language(text(body, "source", 12, empty=True)))
         return {"lines": lines, "people": watch.view()["people"]}
+
+    @staticmethod
+    def listen(watch, body):
+        lines = watch.listen(whole(body.get("generation")), body.get("over") is True)
+        return {"lines": lines, "people": watch.view()["people"], "language": watch.listener.language()}
 
     def clip(self, watch, body):
         return watch.clip(whole(body.get("generation")), text(body, "id", 40), self.gone)

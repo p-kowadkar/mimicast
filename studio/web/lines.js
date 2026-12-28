@@ -72,7 +72,7 @@
       for (let i = 0; i < due.length; i += 40) this.request(() => this.ask(due.slice(i, i + 40)));
     }
 
-    // One question at a time, so speakers are met in order.
+    // One question at a time, so speakers are met in order. It brings captions, or asks what was heard.
     request(question) {
       const turn = this.turn;
       this.chain = this.chain.then(async () => {
@@ -80,6 +80,7 @@
         try {
           const lines = await question();
           if (turn !== this.turn) { this.stale += lines.length; return; }
+          if (!lines.length) return;
           for (const line of lines) { this.lines.set(line.id, line); this.queue.push(line); }
           this.queue.sort((a, b) => a.start - b.start);
           this.known(lines);

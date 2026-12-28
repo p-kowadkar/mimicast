@@ -51,8 +51,8 @@ def halves(pcm):
     return np.stack([pcm * .75, pcm * .25])
 
 
-def make(split=halves, source="", target="en", translator=lambda texts, a, b: [f"{a}>{b} {t}" if a != b else t for t in texts]):
-    return Watch(split, people(), Speech(FakeSystem()), source, target, translator)
+def make(split=halves, source="", target="en", translator=lambda texts, a, b: [f"{a}>{b} {t}" if a != b else t for t in texts], ears=None):
+    return Watch(split, people(), Speech(FakeSystem()), source, target, ears, translator)
 
 
 def cue(ident, start, end, text="Hello", **more):
@@ -178,6 +178,7 @@ class CastTest(unittest.TestCase):
 
 
 class Models:
+    ears = None
     def __init__(self):
         self.ready, self.error, self.split, self.people = threading.Event(), "", halves, people
         self.ready.set()

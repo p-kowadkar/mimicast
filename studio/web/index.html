@@ -36,8 +36,9 @@
     <form id="setup" class="card">
       <h2>Dub</h2>
       <label>Dub into <select id="target"></select></label>
-      <label>Captions <input id="captions" type="file" accept=".vtt,.srt,.json,.xml,text/*"></label>
-      <label>Captions are in <select id="source"></select></label>
+      <label>Captions, if you have them <input id="captions" type="file" accept=".vtt,.srt,.json,.xml,text/*"></label>
+      <label>The show is in <select id="source"></select></label>
+      <label class="tick"><input id="listen" type="checkbox" checked> Listen for the dialogue when there are no captions</label>
       <label id="clock" hidden>The tab's video is at
         <span class="row"><input id="at" placeholder="6:39" size="7"><button id="set" type="button">Set</button>
         <button id="earlier" type="button" title="Lines start half a second earlier">−½ s</button>

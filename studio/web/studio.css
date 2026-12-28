@@ -38,3 +38,4 @@ input[type=range] { accent-color: var(--lamp); min-width: 90px; }
 #lines li.now { color: var(--lamp); }
 #lines select { padding: 4px 8px; max-width: 150px; }
 @media (max-width: 760px) { .columns { grid-template-columns: 1fr; } main, header { padding-left: 16px; padding-right: 16px; } #cover { position: static; } .stage { aspect-ratio: auto; } .stage:has(#cover:not([hidden])) canvas { display: none; } }
+.card > label.tick { display: flex; gap: 9px; align-items: baseline; }

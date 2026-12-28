@@ -57,7 +57,7 @@
       this.lines = new Lines({
         now: () => this.deck.now,
         ask: async (rows) => {
-          const reply = await call("/api/captions", { session: this.session, generation: this.generation, cues: rows });
+          const reply = await call("/api/captions", { session: this.session, generation: this.generation, cues: rows, source: el("source").value || script(cues) });
           people(reply.people);
           return reply.lines;
         },
@@ -141,7 +141,18 @@
       this.deck.add({ at: at / RATE, seconds: length / RATE, dialogue: voice, background: rest });
       if (this.feed.finished) this.deck.finish();
       this.heard = heard / RATE;
-      if (offset !== null) this.lines.hear(this.heard, this.feed.final !== null);
+      if (cues.length) { if (offset !== null) this.lines.hear(this.heard, this.feed.final !== null); }
+      else if (el("listen").checked) this.lines.request(() => this.hear(this.feed.finished));
+    }
+
+    async hear(over) {
+      const reply = await call("/api/listen", { session: this.session, generation: this.generation, over });
+      people(reply.people);
+      if (reply.language && reply.language !== this.spoken) {
+        this.spoken = reply.language;
+        say(reply.language === el("target").value ? `They're speaking ${NAMES.of(reply.language)}, so their own voices play.` : `They're speaking ${NAMES.of(reply.language)}.`);
+      }
+      return reply.lines;
     }
 
     place(line, sound) {
@@ -387,7 +398,14 @@
     const needs = show?.kind === "tab" && cues.length > 0;
     el("clock").hidden = !needs;
     if (needs && offset === null) say("Type the time the tab's video shows, then press Set, so the captions line up.");
-    else say(cues.length ? "" : "No captions loaded, so you'll hear the original voices.");
+    else say(cues.length ? "" : el("listen").checked ? "No captions, so I'm listening for the dialogue." : "No captions loaded, so you'll hear the original voices.");
+  }
+
+  // A caption file doesn't name its language. Its letters usually do.
+  function script(rows) {
+    const words = rows.slice(0, 200).map((c) => c.text).join("");
+    for (const [code, letters] of [["ko", /\p{Script=Hangul}/u], ["ja", /[ぁ-ヿ]/u], ["zh", /\p{Script=Han}/u], ["hi", /\p{Script=Devanagari}/u]]) if (letters.test(words)) return code;
+    return "en";
   }
 
   // Lines after this moment are asked for again at their new places.
@@ -450,7 +468,7 @@
         if (status.error) return say(status.error, true);
         if (status.ready) {
           options(el("target"), status.languages.map((c) => [c, NAMES.of(c)]), "en");
-          options(el("source"), [["", "the same language as the dub"], ...["ja", "ko", "en", "hi", ...status.languages].filter((c, i, all) => all.indexOf(c) === i).map((c) => [c, NAMES.of(c)])], "");
+          options(el("source"), [["", "Find out"], ...["ja", "ko", "en", "hi", ...status.languages].filter((c, i, all) => all.indexOf(c) === i).map((c) => [c, NAMES.of(c)])], "");
           ready = true;
           el("tab").disabled = el("file").disabled = false;
           return say("Ready.");

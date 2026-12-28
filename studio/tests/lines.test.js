@@ -150,3 +150,14 @@ test("sound that arrives after closing goes nowhere", async () => {
   feed.add(new Float32Array(WINDOW), new Float32Array(WINDOW));
   assert.equal(feed.blocks.length, 0);
 });
+
+test("hearing nothing changes nothing, and what's heard is voiced in order", async () => {
+  const placed = [], replies = [[], [{ id: "h0-2", start: 9, end: 10 }, { id: "h0-1", start: 7, end: 8 }]];
+  let known = 0;
+  const lines = new Lines({ now: () => 0, ask: null, clip: async () => ({}), place: (l) => placed.push(l.id), missed() {}, known: () => known++, failed: assert.fail });
+  await lines.request(async () => replies.shift());
+  assert.equal(known, 0);
+  await lines.request(async () => replies.shift());
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual([known, placed], [1, ["h0-1", "h0-2"]]);
+});
