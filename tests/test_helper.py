@@ -236,6 +236,20 @@ class HelperTest(unittest.TestCase):
             view = json.loads(self.ask(f"/cast?video={video}&provider=sarvam")[2])
         return view
 
+    def test_turns(self):
+        parts = {"0": [{"name": "Akane", "text": "Yes."}, {"name": "Uyagawa", "text": "No."}]}
+        view = self.cast(parts=parts)
+        first, last = view["turn_keys"]["0"]
+        self.assertNotEqual(view["turn_labels"]["0"][first], view["turn_labels"]["0"][last])
+        change = {"video": "abc", "who": "1"}
+        def edit(**fields):
+            return json.loads(self.ask("/cast/edit", {**change, **fields})[2])
+        saved = edit(turn={"line": 0, "key": last})
+        self.assertEqual(saved["turns"], {"0": {last: "1"}})
+        self.assertEqual(edit(line=0, who="2")["turns"], saved["turns"])
+        self.assertEqual(self.cast(parts=parts)["turns"], saved["turns"])
+        self.assertFalse(edit(turn={"line": 0, "all": True})["turns"])
+
     def test_casts_a_script_once_and_speaks_in_character(self):
         view = self.cast()
         self.assertEqual(view["state"], "done", view)

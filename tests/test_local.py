@@ -98,6 +98,48 @@ class CastTest(unittest.TestCase):
         self.casts = LocalCasts(self.folder, installed(), lambda: {"local_voice": ""})
         self.trace = Timings().begin({"session_id": "a"}, "cast")
 
+    def test_turns_survive_reload_and_default_changes_but_apply_all_clears(self):
+        body = script("ANN: Yes. BOB: Yes.", "Again.")
+        body["parts"] = {"0": [{"name": "ANN", "text": "Yes."}, {"name": "BOB", "text": "Yes."}]}
+        view = self.casts.begin(body, self.trace)
+        first, last = view["turn_keys"]["0"]
+        self.assertEqual(view["turn_labels"]["0"], {first: "1", last: "2"})
+        self.assertNotEqual(self.casts.part("episode", "1"), self.casts.part("episode", "2"))
+        edit = {"video": "episode", "cast_id": view["cast_id"], "who": "0"}
+        one = self.casts.edit({**edit, "turn": {"line": 0, "key": last}})
+        self.assertEqual(one["lines"], view["lines"])
+        self.assertEqual(one["turns"], {"0": {last: "0"}})
+        default = self.casts.edit({**edit, "line": 0, "who": "2"})
+        self.assertEqual(default["turns"], one["turns"])
+        self.assertFalse(default["turn_labels"].get("0"))
+        fresh = LocalCasts(self.folder, installed(), lambda: {"local_voice": ""})
+        self.assertEqual(fresh.begin(body, self.trace), default)
+        fresh.begin(script("Other."), self.trace)
+        self.assertEqual(fresh.begin(body, self.trace), default)
+        cleared = fresh.edit({**edit, "who": "1", "turn": {"line": 0, "all": True}})
+        self.assertFalse(cleared["turns"])
+        self.assertFalse(cleared["turn_labels"].get("0"))
+        self.assertEqual(fresh.begin(body, self.trace), cleared)
+
+    def test_repeated_parts_and_legacy_corrections_are_not_remapped(self):
+        body = script("Yes. Yes.", "ANN: No.")
+        self.casts.begin(body, self.trace)
+        self.casts.edit({"video": "episode", "line": 0, "who": "1"})
+        body["parts"] = {"0": [{"name": "ANN", "text": "Yes."}, {"name": "BOB", "text": "Yes."}]}
+        current = self.casts.begin(body, self.trace)
+        self.assertEqual(current["lines"]["0"][0], "1")
+        self.assertFalse(current["turn_labels"].get("0"))
+        key = current["turn_keys"]["0"][0]
+        edit = {"video": "episode", "who": "0", "turn": {"line": 0, "key": key}}
+        self.casts.edit(edit)
+        body["parts"]["0"].reverse()
+        other = self.casts.begin(body, self.trace)
+        self.assertNotIn(key, other["turn_keys"]["0"])
+        self.assertFalse(other["turns"])
+        with self.assertRaises(speech.SpeechError):
+            self.casts.edit(edit)
+        self.assertEqual(self.casts.view("episode"), other)
+
     def test_labels_in_either_language_and_ambiguous_overlap(self):
         body = script(">> SUE: Hey!", "[Joe] Hi.", "[Sue] Bye.", "Huh?", "Again?", "Look.",
                       original=["", "", "", "（アキ）何？", "（アキ）何？", "（サキ）ほら"])
@@ -235,6 +277,26 @@ class ProviderTest(unittest.TestCase):
             return json.loads(data)
         finally:
             conn.close()
+
+    def test_turn_contract(self):
+        self.assertTrue(self.ask("/status")["turn_edits"])
+        body = dict(script("Yes. No."), provider="local", parts={"0": [
+            {"name": "", "text": "Yes."}, {"name": "", "text": "No.", "start": 1}]})
+        view = self.ask("/cast", body)
+        key = view["turn_keys"]["0"][1]
+        change = {"provider": "local", "video": "episode", "who": "u1"}
+        turn = {"line": 0, "key": key}
+        for bad in [{"turn": turn, "line": 0}, {"turn": turn, "voice": "x"}, {"line": 0, "part": 1},
+                    {"turn": []}, {"turn": {"line": True, "key": key}}, {"turn": {**turn, "all": True}},
+                    {"turn": {**turn, "key": "missing"}}, {"turn": turn, "cast_id": "stale"}]:
+            self.ask("/cast/edit", {**change, **bad}, status=400)
+        for bad in [[], {"6": body["parts"]["0"]}, {"0": [None, {}]}]:
+            self.ask("/cast", {**body, "parts": bad}, status=400)
+        self.assertEqual(self.ask("/cast?video=episode&provider=local"), view)
+        fixed = self.ask("/cast/edit", {**change, "turn": turn})
+        self.assertEqual(fixed["turns"]["0"][key], "u1")
+        self.assertEqual(fixed["characters"][1]["lines"], 1)
+        self.assertEqual(self.ask("/cast", body), fixed)
 
     def test_fresh_local_replay_edits_and_trace(self):
         self.ask("/clip", self.line, 401, token="wrong")

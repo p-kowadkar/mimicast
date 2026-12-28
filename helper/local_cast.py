@@ -5,6 +5,7 @@ import re
 from collections import Counter
 
 import casting
+import turns
 from cast_store import CastFiles
 from speech import SpeechError
 
@@ -66,7 +67,8 @@ class LocalCasts(CastFiles):
             # Only discard a cached guess if we know the viewer never edited this cast.
             if hit and cast.get("edited") is False:
                 hit = not any(name.casefold() in SOUND_LABELS for name in cast["names"].values())
-            if not hit:
+            replace_active = not hit
+            if replace_active:
                 # The active file stays compatible with 0.3.0. Older casts have no
                 # edit flag, so any of them could contain a manual line assignment.
                 if cast and cast.get("edited", True):
@@ -77,26 +79,50 @@ class LocalCasts(CastFiles):
                 hit = bool(cast and cast["mark"] == mark)
                 if not hit:
                     trace.mark("labels_start")
-                    cast = {**from_captions(body), "mark": mark, "edited": False}
+                    cast = {**from_captions(body), "mark": mark, "edited": False, "fixed": {}}
+            register = "parts" in body and (body["parts"] or cast.get("turn_keys"))
+            if register:
+                self.register(cast, body["parts"])
+            if replace_active or register:
                 self.store(self.path(video), cast)
             result = self.render(cast)
             trace.mark("ready", hit=hit, calls=0)
             return result
 
+    @staticmethod
+    def register(cast, parts):
+        # Older files have no per-line record of manual edits. Preserve their defaults.
+        if "fixed" not in cast and cast.get("edited", True):
+            cast["fixed"] = {i: who for i, (who, _) in cast["lines"].items()}
+        names = cast["names"]
+        by_name = {name.casefold(): who for who, name in names.items() if who != "0"}
+
+        def speaker(name):
+            if not name or name.casefold() in SOUND_LABELS:
+                return None
+            if name.casefold() not in by_name:
+                who = str(len(by_name) + 1)
+                names[who] = name
+                by_name[name.casefold()] = who
+            return by_name[name.casefold()]
+
+        turns.register(cast, parts, speaker)
+
     def render(self, cast):
         default = self.speech.require(self.config()["local_voice"])
         choices = [default] + [key for key in self.speech.voices if key != default]
         count = Counter(who for who, _ in cast["lines"].values())
+        turns.count_parts(cast, count, cast["lines"])
         names = dict(cast["names"])
         # Offer one empty slot so even a completely unlabelled show can be corrected.
-        if len(names) < 9 and all(count[who] for who in names):
+        if len(names) < 9 and all(count[who] or (cast.get("turn_keys") and not who.startswith("u")) for who in names):
             names[f"u{len(names)}"] = f"Speaker {len(names) + 1}"
         people = []
         for i, (who, name) in enumerate(sorted(names.items(), key=lambda pair: pair[0] != "0")):
             voice = cast["voices"].get(who, choices[i % len(choices)])
             people.append({"id": who, "name": name, "voice": voice, "lines": count[who]})
         return {"state": "done", "series": cast["series"], "characters": people, "lines": cast["lines"],
-                "voices": self.speech.status(default)["local_voices"], "rupees": 0}
+                "voices": self.speech.status(default)["local_voices"], "rupees": 0, **turns.view(cast)}
 
     def view(self, video):
         with self.lock:
@@ -111,16 +137,16 @@ class LocalCasts(CastFiles):
             person = next((p for p in people if p["id"] == who), None)
             if not person:
                 raise SpeechError(400, "I don't know that character.")
+            line = turns.edit(cast, body)
             cast["names"][who] = person["name"]
             if "voice" in body:
                 voice = body["voice"]
                 if not isinstance(voice, str) or voice not in self.speech.voices:
                     raise SpeechError(400, "Choose an installed local voice.")
                 cast["voices"][who] = voice
-            elif type(body.get("line")) is int and str(body["line"]) in cast["lines"]:
-                cast["lines"][str(body["line"])][0] = who
-            else:
-                raise SpeechError(400, "Choose a line in this script.")
+            elif line is not None:
+                cast["lines"][line][0] = who
+                cast.setdefault("fixed", {})[line] = who
             cast["edited"] = True
             self.store(self.path(video), cast)
             return self.render(cast)

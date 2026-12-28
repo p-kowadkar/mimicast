@@ -35,6 +35,7 @@ from weakref import WeakValueDictionary
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import casting  # noqa: E402
+import turns  # noqa: E402
 from cast_store import CastFiles  # noqa: E402
 from local_cast import LocalCasts  # noqa: E402
 from speech import MacSpeech, SpeechError  # noqa: E402
@@ -352,7 +353,7 @@ class Studio:
         config = load_config()
         midnight = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
         spoken = self.clips.chars_since(midnight) * config["rupees_per_1000_characters"] / 1000
-        return {"app": "mimicast-helper", "version": VERSION, "key": bool(self.key),
+        return {"app": "mimicast-helper", "version": VERSION, "turn_edits": True, "key": bool(self.key),
                 "made": self.made, "reused": self.reused, "chars": self.chars,
                 "rupees_today": round(spoken + self.clips.spent_on_reading(midnight), 2),
                 "provider": config["provider"], "model": config["model"], "speaker": config["speaker"],
@@ -384,12 +385,20 @@ class Casts(CastFiles):
                 old = None
             name = casting.roster_name(config["model"], config["language_code"])
             if old and all(name in c.get("voices", {}) for c in old["characters"]):
+                if "parts" in body:
+                    self.register(old, body["parts"])
+                    self.store(self.path(video), old)
                 self.jobs[video] = {"state": "done"}
                 trace.mark("ready", hit=True)
                 return self.view(video)
             self.jobs[video] = {"state": "working", "step": "Starting"}
         threading.Thread(target=self.run, args=(body, mark, config, old, trace), daemon=True).start()
         return self.view(video)
+
+    @staticmethod
+    def register(cast, parts):
+        known = {p["name"].casefold(): p["id"] for p in cast["characters"]}
+        turns.register(cast, parts, lambda name: known.get(name.casefold()) if name else None)
 
     def run(self, body, mark, config, cast, trace):
         video, spent = body["video"], []
@@ -422,6 +431,8 @@ class Casts(CastFiles):
                 cast = {"video": video, "mark": mark, "channel": channel, "series": series or body["title"],
                         "characters": people, "lines": {str(i): label for i, label in labels.items()},
                         "fixed": {}, "rupees": round(sum(spent), 3)}
+            if "parts" in body:
+                self.register(cast, body["parts"])
             step("Choosing the voices")
             self.listen(config)
             require_provider("sarvam")
@@ -512,31 +523,31 @@ class Casts(CastFiles):
             for who, mood in lines.values():
                 if mood != casting.SOUND:
                     count[who] = count.get(who, 0) + 1
+            turns.count_parts(cast, count, lines)
             people = [{"id": c["id"], "name": c["name"], "sex": c["sex"], "lines": count.get(c["id"], 0),
                        "voice": c.get("voices", {}).get(name, {}).get("speaker")} for c in cast["characters"]]
             people.sort(key=lambda p: (not p["id"].isdigit(), -p["lines"]))
             voices = [{"id": v["id"], "name": v["id"], "sex": v["sex"]} for v in self.voices(config)]
             return {"state": "done", "series": cast["series"], "characters": people, "lines": lines, "voices": voices,
-                    "rupees": cast["rupees"]}
+                    "rupees": cast["rupees"], **turns.view(cast)}
 
     def edit(self, body):
-        """Either { video, who, voice } to recast someone, or { video, line, who } to correct a line."""
+        """Recast a voice or correct a whole line or one turn."""
         video, who = body.get("video"), body.get("who")
         with self.lock:
             cast = self.saved(video) if isinstance(video, str) else None
             person = next((c for c in cast["characters"] if c["id"] == who), None) if cast else None
             if not person:
                 raise SpeechError(400, "I don't know that character.")
+            line = turns.edit(cast, body)
             config = load_config()
             if "voice" in body:
                 name = casting.roster_name(config["model"], config["language_code"])
                 if body["voice"] not in {v["id"] for v in self.voices(config)}:
                     raise SpeechError(400, "I don't know that voice.")
                 person.setdefault("voices", {})[name] = {"speaker": body["voice"], "pitch": 0}
-            elif isinstance(body.get("line"), int):
-                cast["fixed"][str(body["line"])] = who
-            else:
-                raise SpeechError(400, "The request wasn't readable.")
+            elif line is not None:
+                cast["fixed"][line] = who
             self.jobs[video] = {"state": "done"}
             self.fill_voices(cast, config)
             return self.view(video)
@@ -567,6 +578,8 @@ def read_script_request(body):
              "again": body.get("again") is True}
     if not clean["video"] or not clean["lines"]:
         raise SpeechError(400, "There's no script to cast.")
+    if "parts" in body:
+        clean["parts"] = turns.validate(body["parts"], clean["lines"])
     return clean
 
 
