@@ -65,14 +65,16 @@
   const CHEVRONS = /^>>(?!>)\s*/;
 
   // The caption's text cut where its speaker is marked as changing, or null: [{ name, start, text }].
-  function turns(source) {
+  function turns(cue) {
+    // A tag can be spread over two timed pieces. Its time goes in front of it.
+    const source = cue.replace(/<[^<>\n]*>/g, (tag) => (tag.match(/\ue000\d+\ue001/)?.[0] || "") + timeless(tag));
     const voices = [...source.matchAll(/<v(?:\.[^\s>]*)?\s+([^>]+)>/g)];
     if (voices.length) {
       const from = [0, ...voices.map((v) => v.index + v[0].length)];
       const to = [...voices.map((v) => v.index), source.length];
       const pieces = from.map((at, i) => source.slice(at, to[i]));
       return pieces.map((piece, i) => ({
-        name: i ? tidy(decode(timeless(voices[i - 1][1]))) : "", text: timeless(piece),
+        name: i ? tidy(decode(voices[i - 1][1])) : "", text: timeless(piece),
         start: (piece.match(/^\s*\ue000(\d+)\ue001/) || pieces[i - 1]?.match(/\ue000(\d+)\ue001\s*$/))?.[1],
       }));
     }
