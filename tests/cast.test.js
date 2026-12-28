@@ -201,9 +201,19 @@ test("in the panel", { concurrency: true }, async (t) => {
     assert.equal(p.helper.to("/clip").at(-1).body.line >= 2, true);
   });
 
+  check("Cast again warns about corrected lines and cost only on Sarvam", async (p) => {
+    await p.start(PAIR);
+    const button = p.pressed("Cast again");
+    const warning = button.previousElementSibling;
+    assert.match(warning.textContent, /Sarvam.*corrected lines.*credit/i);
+    assert.equal(warning.hidden, false);
+    assert.equal(button.getAttribute("aria-describedby"), warning.id);
+  }, { provider: "sarvam", key: true, labels: false });
+
   check("Cast again waits for a correction on its way, and keeps it", async (p) => {
     p.helper.editDelays = [500];
     await p.start(PAIR);
+    assert.doesNotMatch(p.page.text(), /Sarvam.*corrected lines/i);
     await p.to(5.5);
     p.says("Speaker 2");
     p.pressed("Cast again").click();

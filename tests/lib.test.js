@@ -6,6 +6,15 @@ const { readWav, trim, stretch, fit } = require("../extension/lib/audio.js");
 
 const brief = (lines) => lines.map((l) => [l.start, l.end, l.text]);
 
+test("keeps dialogue after a sound direction without saying the direction", () => {
+  assert.equal(spoken("Panting: Wait for me."), "Wait for me.");
+  assert.equal(spoken(">> GASPING：Where?"), "Where?");
+  assert.equal(spoken("– Laughing: Again?"), "Again?");
+  assert.equal(spoken("Sobbing:"), "");
+  assert.equal(spoken("The sign says Panting: pause here."), "The sign says Panting: pause here.");
+  assert.equal(spoken("Panting is normal."), "Panting is normal.");
+});
+
 test("reads YouTube's json3", () => {
   const lines = parse(JSON.stringify({ events: [
     { tStartMs: 0, dDurationMs: 9000, id: 1, wpWinPosId: 1 },

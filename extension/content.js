@@ -449,7 +449,9 @@
   const nowOn = make("div", cast, { className: "on" });
   const castList = make("div", cast, { className: "cast" });
   const castHint = make("p", cast, { textContent: `Wrong speaker? Click who says it, or press ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} and a number. Click a line first to hold on to it.` });
+  const recastNote = make("p", cast, { id: "recast-note", hidden: true });
   const castAgain = make("button", cast, { type: "button", textContent: "Cast again" });
+  castAgain.setAttribute("aria-describedby", recastNote.id);
   castAgain.style.marginTop = "8px";
   castAgain.addEventListener("click", () => { end(); begin(null, true); });
   castHint.style.fontSize = "12px";
@@ -581,6 +583,8 @@
   function drawCast() {
     drawn = show.cast || show.castProblem || show;
     cast.hidden = !show.cast && !show.castProblem;
+    write(recastNote, show.provider === "sarvam"
+      ? "Casting again with Sarvam can reassign corrected lines and use credit." : "");
     redraw(castList, () => {
       castList.replaceChildren();
       for (const [i, person] of (show.cast?.characters || []).entries()) {

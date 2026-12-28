@@ -22,6 +22,7 @@
     if (/^\s*[♪♫#].*[♪♫#]?\s*$/u.test(text) && /[♪♫]/u.test(text)) return "";
     text = text.replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|【[^】]*】/g, " ").replace(/[♪♫]/gu, " ");
     text = tidy(text)
+      .replace(/^(?:(?:>>|[-–—])\s*)?(?:music|applause|laughter|sighs|laughs|gasps|screams|panting|gasping|sighing|laughing|screaming|sobbing|coughing)\s*[:：]\s*/i, "")
       .replace(/^(?:>>\s*)?[A-Z][A-Z0-9 .'-]{1,24}:\s+/, "")
       .replace(/(^|[.!?…]\s)[-–—]\s*/g, "$1")
       .replace(/^>>\s*/, "")
