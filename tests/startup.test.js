@@ -126,6 +126,13 @@ test("a jump calls off requests for the old place, so the new one doesn't wait f
   s.jump(1);
   await s.run(0.1);
   assert.deepEqual(s.asked().slice(-3), [0, 1, 2], "called off isn't failed: they're asked for again");
+  // Going back, the old place is still to come, so only the jump itself can tell.
+  const back = stage({ lines: every(2, 100), takes: 60, parallel: 3, at: 101 });
+  back.start();
+  await back.run(0.2);
+  back.jump(1);
+  await back.run(0.1);
+  assert.deepEqual([back.dropped, back.asked().slice(3)], [[50, 51, 52], [0, 1, 2]]);
 });
 
 test("a short jump keeps the requests it still needs", async () => {
@@ -194,6 +201,16 @@ test("on the page", { concurrency: true }, async (t) => {
     assert.match(page.text(), /211 lines read \(English\)/);
   });
 
+  check("exact captions win over a long transcript that would have worked", async (t) => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ time: `1:${String(i).padStart(2, "0")}`, text: `The transcript has line ${i}.` }));
+    const page = open(t, { empty: 2, transcript: { rows, data: false, late: 38 } });
+    page.press();
+    await until(() => /lines read/.test(page.text()), 12000, page.text());
+    assert.match(page.text(), /211 lines read \(English\)/);
+    await until(() => !page.shelf.isOpen(), 9000, "the panel to close again");
+    assert.match(page.text(), /211 lines read \(English\)/);
+  });
+
   check("a transcript in the wrong language still leaves room for the captions", async (t) => {
     const page = open(t, { empty: 2, transcript: { rows: [{ time: "0:01", ms: 1000, text: "やかんがまた屋根にある。" }] } });
     page.press();
@@ -216,6 +233,7 @@ test("on the page", { concurrency: true }, async (t) => {
     await until(() => slow.to("/clip").length, 5000, "speech to be asked for");
     page.go("after");
     await until(() => page.sent.some((m) => m.type === "clipCancel"), 1000, "it to be called off");
+    await until(() => slow.to("/clip").every((a) => a.hungUp), 1000, "the helper to see the connection close");
   });
   await Promise.allSettled(tests);
 });
