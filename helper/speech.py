@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 from pathlib import Path
 
@@ -12,6 +13,10 @@ RATE = 24000
 PREFERRED = ("Samantha", "Karen", "Daniel", "Rishi", "Moira", "Tessa", "Aman", "Tara")
 EFFECTS = {"Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Good News",
            "Jester", "Junior", "Organ", "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox"}
+
+
+class Cancelled(Exception):
+    """Whoever asked has gone, for example after a jump in the video. Nobody is left to tell."""
 
 
 class SpeechError(Exception):
@@ -54,6 +59,27 @@ def check_wav(audio):
     raise SpeechError(503, "The local voice returned silent or invalid audio. Choose another voice.")
 
 
+def render(command, text, gone=None, limit=30):
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as voice:
+        end = time.monotonic() + limit
+        try:
+            while True:
+                try:
+                    voice.communicate(text, timeout=0.1)
+                    break
+                except subprocess.TimeoutExpired:
+                    text = None  # it has been handed over
+                    if gone and gone():
+                        raise Cancelled from None
+                    if time.monotonic() > end:
+                        raise
+        except BaseException:
+            voice.kill()
+            raise
+    if voice.returncode:
+        raise subprocess.CalledProcessError(voice.returncode, command)
+
+
 class MacSpeech:
     def __init__(self):
         self.voices = {}
@@ -94,14 +120,14 @@ class MacSpeech:
         return {"provider": "local", "model": "macos-say-v1", "language_code": "en-US",
                 "speaker": self.require(voice), "text": text, "speech_sample_rate": RATE}
 
-    def speak(self, body):
+    def speak(self, body, gone=None):
+        """`gone` says whether the listener has left. Then the voice stops instead of holding up the next line."""
         name = self.voices[body["speaker"]][2]
         try:
             with tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / "line.wav"
-                subprocess.run([SAY, "-v", name, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
-                                "-o", str(output)], input=body["text"].encode(), timeout=30, check=True,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                render([SAY, "-v", name, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
+                        "-o", str(output)], body["text"].encode(), gone)
                 audio = output.read_bytes()
         except (OSError, subprocess.SubprocessError):
             raise SpeechError(503, "Local speech failed. Check the installed voice or choose another.") from None
