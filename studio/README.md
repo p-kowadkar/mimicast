@@ -1,0 +1,108 @@
+# Mimicast Studio
+
+An optional page that runs beside the extension. It plays shows with a cleaner dub, and turns manga
+panels into a video.
+
+To watch, you share a tab or open a video file, and it plays here a few seconds later with new voices
+over the show's own music and effects. The extension can only turn a video down, so its music goes quiet
+too. The studio separates the dialogue instead.
+
+Everything runs on this computer. There's no key, no cloud fallback and no recording. Sound and picture
+wait in memory and are cleared when you stop, close the page or leave it unattended for 90 seconds.
+
+## Start on macOS
+
+The studio uses the Python environment and models from the [tab benchmark](../benchmarks/README.md).
+Set those up once, then from the project root run
+
+```sh
+cd studio
+../benchmarks/.venv/bin/python studio.py
+```
+
+Open the link it prints in Chrome or Edge. The link holds a key for this run, so other pages can't use
+the server. It listens on 127.0.0.1:8770 only. Use `--port` to change that.
+
+## Watch
+
+1. Choose the language to dub into. Load a caption file (.vtt or .srt) if you have one. Without
+   captions the studio listens for the dialogue itself. Translation happens on the Mac with the [languages you've installed](../README.md).
+2. Press **Choose a tab**, pick the tab and turn on **Also share tab audio**. Chrome silences the tab
+   itself while it's shared. Or press **Open a video file**.
+3. A shared tab doesn't say what time its video is at. Type the time it shows and press **Set** as it
+   gets there. The half-second buttons nudge it. Files need none of this, and neither does listening.
+4. Give any speaker another voice, or fix who said a line. Lines still to come use the change.
+
+Turn the extension's dub off in the tab you share, or the studio will hear it as part of the show.
+Pausing here keeps up to two minutes of a shared tab. You can jump back about 30 seconds, and anywhere
+in a file. A jump outside what's buffered starts the wait again.
+
+If a voice isn't ready when its line starts, the original dialogue plays. Some sites don't allow their
+sound or picture to be shared. The studio doesn't try to get around that.
+
+## Without captions
+
+The studio works out who is speaking, which language it is and what was said, from the separated dialogue.
+It understands Japanese, Korean, English and Chinese, and can dub them into any language you've set up,
+Hindi included. It can't understand spoken Hindi or other languages yet, so load captions for those.
+
+- It decides the show's language after a few seconds of speech and follows a change. Pick the language
+  yourself if you know it, since short lines are easily mistaken for another one.
+- Lines already in your language keep the actor's own voice.
+- Each stretch of sound is turned into lines once, however often the overlapping windows contain it. A
+  turn waits until its speaker pauses. After six seconds it's split at a sentence or a breath instead.
+- Mishearing is the main weakness. Captions give better words whenever you can get them. Korean came out
+  worst on the test scenes, and songs, crowds or two people talking at once will be worse than any of them.
+
+## Manga to video
+
+Open **Manga to video** at the top. Use pages you made or have permission to use.
+
+1. Say which language the pages are in and which way they read, then add them as PNG, JPEG or WebP.
+   The studio cuts pages along straight gutters and reads the words with macOS's own text recognition.
+   Upright Japanese needs macOS 26.
+2. Check everything. Reorder or remove panels, and press **Page** to draw one it missed. Slanted or
+   overlapping panels usually need that. Fix the words, and say who speaks each line.
+3. Each speaker keeps one voice through the whole story. Change it under **Speakers**.
+4. Choose the language to speak in. Translations fill in when you preview, and you can edit them. Each
+   language keeps its own words and voices, so you can switch back and forth.
+5. Panels stay up until their lines are finished. Set a longer time or another movement if you like, and
+   click a picture to choose what the camera moves toward.
+6. **Save video** makes an H.264 MP4 of up to ten minutes. It needs ffmpeg (`brew install ffmpeg`).
+   **Save project** keeps your work, pictures included, in one file.
+
+It moves a camera over the drawings. It doesn't animate the characters, remove the lettering in the
+bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. Hindi has one
+Mac voice, so everybody shares it.
+
+The page draws the preview and the saved video with the same code. Every shot is a whole number of
+frames, so sound can't drift from picture. Pictures and voices stay in memory. The video passes through
+a temporary folder while ffmpeg joins it, and that folder is deleted straight after.
+
+## How watching stays together
+
+The sound's own clock runs everything. Each stretch of sound, each picture and each dubbed line has a
+position in the show, and playing is that clock minus one offset. Pausing and jumping only change the
+offset. Every jump also starts a new generation, and the server refuses answers from an old one.
+
+## Check it
+
+```sh
+../benchmarks/.venv/bin/python -m unittest discover -s tests
+node --test tests/*.test.js
+```
+
+These use stand-ins. The ones below use the real models, installed voices, ffmpeg and a disposable
+Chrome for Testing. All dialogue is invented and made fresh each time.
+
+```sh
+export STUDIO_PYTHON=../benchmarks/.venv/bin/python
+$STUDIO_PYTHON measure.py                      # dialogue left in the background, and processing time
+$STUDIO_PYTHON measure_listening.py            # words, speakers, repeats and spare time without captions
+$STUDIO_PYTHON tests/fixture.py /tmp/scene ja  # a scene with a flash and a beep every five seconds
+node tests/live.js /tmp/scene tab ja           # or `file`; add `moves` to pause and jump, `none` to skip captions
+node tests/refuse.js /tmp/scene
+node tests/comic_live.js /tmp/comic ja en,hi   # draws pages, makes videos and measures the decoded files
+```
+
+Set `MIMICAST_HELPER` or `MIMICAST_BENCHMARKS` to use those folders from another checkout.
