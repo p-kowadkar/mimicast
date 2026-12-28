@@ -467,7 +467,7 @@
     const direction = provider === "local" ? mine.delivery : line.mood;
     const parent = mine.lines[line.parent ?? line.index];
     const hint = direction === "auto" && line.parent == null
-      ? (parent?.raw.match(/\[[^\]]{1,50}\]|\([^)]{1,50}\)/g) || []).join(" ").slice(0, 200) : "";
+      ? (parent?.raw.match(/\[[^\]]{1,50}\]|\([^)]{1,50}\)|【[^】]{1,50}】|（[^）]{1,50}）/g) || []).join(" ").slice(0, 200) : "";
     const room = line.room > 0 && line.room <= 120 ? line.room / (line.pieces?.length || 1) : undefined;
     const reply = await askHelper({ type: "clip", ticket, body: { provider, video: mine.video, line: line.parent ?? line.index, text, who: line.who, mood: direction, ...(provider === "local" && { hint, room, target: mine.target }), trace: stamp } });
     const back = trace.now();

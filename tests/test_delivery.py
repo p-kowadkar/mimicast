@@ -20,6 +20,38 @@ class DeliveryTest(unittest.TestCase):
         rows = delivery.direct([dict(emotion="fear"), dict(emotion="unknown")])
         self.assertEqual([row["mood"] for row in rows], ["scared", "neutral"])
 
+    def test_stage_directions_need_delimiters(self):
+        for text, expected in [("（小声）声が聞こえる。", "whisper"), ("【皮肉】はいはい。", "sarcastic"),
+                               ("[소리치며] 어디야?", "shouting"), ("[웃음] 괜찮아.", "happy"),
+                               ("[गुस्से में] कहाँ हो?", "angry"), ("(रोते हुए) रुको", "sad")]:
+            self.assertEqual(delivery.infer(text), expected)
+        self.assertEqual(delivery.infer("We were talking about 小声 and 皮肉."), "neutral")
+
+    def test_single_turn_windows_keep_a_recent_baseline_without_counting_replays(self):
+        levels = delivery.SceneLevels()
+        def add(at, db, **kwargs):
+            return levels.direct([dict(start=0, end=1, dbfs=db, **kwargs)], at)[0]["mood"]
+        for at in (0, 1, 2):
+            self.assertEqual(add(at, -34), "neutral")
+        self.assertEqual(add(3, -20), "shouting")
+        self.assertEqual(add(4, -52), "whisper")
+        self.assertEqual(add(3, -20), "shouting")
+        self.assertEqual(add(5, -55, mood="happy"), "happy")
+        self.assertEqual(add(6, -5, event="music"), "neutral")
+        self.assertEqual(len(levels.recent), 6)
+        self.assertEqual(add(80, -20), "neutral")
+        self.assertEqual(add(1.5, -50), "neutral")
+        for i in range(100):
+            add(100+i, -38)
+        self.assertEqual(len(levels.recent), 64)
+
+    def test_quiet_speaker_gets_own_baseline(self):
+        levels = delivery.SceneLevels()
+        for i, db in enumerate([-50]*3 + [-25]*5):
+            levels.direct([dict(start=0, end=1, dbfs=db, who="A" if i < 3 else "B")], i)
+        line = dict(start=0, end=1, dbfs=-50, who="A")
+        self.assertEqual(levels.direct([line], 8)[0]["mood"], "neutral")
+
     def test_loudness_and_reactions(self):
         turns = [dict(text="Hey", dbfs=db) for db in (-20, -31, -32, -33, -50)]
         self.assertEqual([t["mood"] for t in delivery.direct(turns)],

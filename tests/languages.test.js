@@ -56,6 +56,18 @@ test("changing the caption language reads the actual new track and cancels pendi
   assert.equal(page.element.volume, 1);
 });
 
+test("a Japanese direction reaches Local without being spoken or translated", async t => {
+  const helper = await new StandIn({local_language:"en", local_languages:{en:LOCAL},
+    translate: ({texts}) => ({texts:texts.map(() => "Here.")})}).start();
+  const page = youtube({port:helper.port, token:helper.token});
+  t.after(() => { page.close(); helper.stop(); });
+  page.choose("line.vtt", "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n（小声）ここだよ。");
+  await until(() => helper.to("/clip").length, 3000, "quiet line");
+  assert.deepEqual(helper.to("/translate")[0].body.texts, ["ここだよ。"]);
+  assert.equal(helper.to("/clip")[0].body.hint, "（小声）");
+  assert.equal(helper.to("/clip")[0].body.text, "Here.");
+});
+
 test("a missing language stops the dub without sending the source to a mismatched voice", async t => {
   const { page, helper } = await open(t, "ko", () => ({error: "Install offline languages"}));
   await until(() => /Install offline/.test(page.text()), 4000);

@@ -1,7 +1,37 @@
 """Session-local speaker evidence for the optional buffered player. No recordings on disk."""
 from collections import OrderedDict
-from math import isfinite
+from math import isfinite, log2
+from statistics import median
 from pathlib import Path
+
+from delivery import SceneLevels
+
+
+def register(mono):
+    """Median fundamental frequency of periodic frames in 16 kHz speech, if sufficiently voiced."""
+    import numpy as np
+
+    if len(mono) < 800:
+        return None
+    # 50 ms frames every 20 ms. Cap work on very long captions.
+    frames = np.lib.stride_tricks.sliding_window_view(mono, 800)[::320][:200]
+    frames = frames - frames.mean(axis=1, keepdims=True)
+    spectrum = np.fft.rfft(frames, 1600)
+    corr = np.fft.irfft(abs(spectrum) ** 2)[:, :251]
+    energy = np.pad(np.cumsum(frames ** 2, axis=1), ((0, 0), (1, 0)))
+    # Normalize by the energy of the overlapping samples at each lag.
+    denominator = energy[:, 800:549:-1] + energy[:, 800, None] - energy[:, :251]
+    corr = 2 * corr / np.maximum(1e-7, denominator)
+    peaks = (corr[:, 1:-1] > corr[:, 2:]) & (corr[:, 1:-1] >= corr[:, :-2])
+    scores = corr[:, 1:-1] * peaks
+    scores[:, :38] = 0  # roughly 64 to 410 Hz
+    threshold = np.maximum(.48, scores.max(axis=1) * .9)
+    good = (scores >= threshold[:, None]) & (energy[:, 800, None] > .02 * energy[:, 800].max())
+    voiced = good.any(axis=1)
+    if voiced.sum() < 12:
+        return None
+    periods = 1 + good[voiced].argmax(axis=1)
+    return float(np.median(16000 / periods))
 
 
 class SceneVoices:
@@ -9,13 +39,15 @@ class SceneVoices:
 
     def __init__(self, model_dir, *, feature=None):
         self.model_dir = Path(model_dir)
-        self.feature = feature or self._embedding
+        self.feature = feature
         self._model = None
         self.reset()
 
     def reset(self):
         self.groups = {}
         self.decisions = OrderedDict()
+        self.fixed = OrderedDict()
+        self.levels = SceneLevels()
         self.serial = 0
 
     def _remember(self, key, who):
@@ -49,21 +81,27 @@ class SceneVoices:
         if not np.linalg.norm(actor) or not np.linalg.norm(character):
             return None
         # Character delivery varies within a scene. Give the character representation more weight.
-        return np.concatenate([np.sqrt(.7) * character / np.linalg.norm(character),
-                               np.sqrt(.3) * actor / np.linalg.norm(actor)])
+        vector = np.concatenate([np.sqrt(.7) * character / np.linalg.norm(character),
+                                 np.sqrt(.3) * actor / np.linalg.norm(actor)])
+        return vector, register(mono)
 
-    def _match(self, vector):
+    def _match(self, vector, pitch):
         import numpy as np
 
         scores = []
         for name, history in self.groups.items():
-            center = np.mean(list(history.values()), axis=0)
+            center = np.mean([v for v, _ in history.values()], axis=0)
             similarity = float(center @ vector / max(1e-8, np.linalg.norm(center)))
-            scores.append((similarity, name))
+            pitches = [hz for _, hz in history.values() if hz is not None]
+            if pitch and pitches:
+                # A register change can weaken a match, never create one on its own.
+                distance = abs(12 * log2(pitch / median(pitches)))
+                similarity -= min(.35, .10 * max(0, distance - 2))
+            scores.append((similarity, name, bool(pitch and pitches)))
         scores.sort(reverse=True)
         # Leave borderline matches unresolved. A named match needs stronger evidence.
-        if scores and scores[0][0] >= .44:
-            top, name = scores[0]
+        if scores and scores[0][0] >= (.50 if scores[0][2] else .44):
+            top, name, _ = scores[0]
             if top < (.52 if name.startswith("voice-") else .65):
                 return None
             if len(scores) > 1 and top - scores[1][0] < .08:
@@ -96,6 +134,17 @@ class SceneVoices:
             who = str(explicit) if explicit not in (None, "", 0, "0") else None
             turn.setdefault("mood", "neutral")
             turn["who"] = who
+            if turn.get("fixed"):
+                self.fixed[key] = who
+                self.fixed.move_to_end(key)
+                if len(self.fixed) > 512:
+                    self.fixed.popitem(last=False)
+            elif not overlap and key in self.fixed:
+                # Re-reading a labelled caption must not silently undo the viewer's edit.
+                turn["who"] = self.fixed[key]
+                continue
+            if overlap:
+                continue
             unchanged = key in self.decisions and self.decisions[key] == who
             if who or turn.get("fixed"):
                 prior = self.decisions.get(key)
@@ -104,7 +153,7 @@ class SceneVoices:
                     if not self.groups[prior]:
                         del self.groups[prior]
                 self._remember(key, who)
-            if overlap or (turn.get("fixed") and who is None) or (unchanged and who):
+            if (turn.get("fixed") and who is None) or (unchanged and who):
                 continue
             if key in self.decisions and who is None:
                 turn["who"] = self.decisions[key]
@@ -114,23 +163,23 @@ class SceneVoices:
             segment = audio[round(a * 44100):round(b * 44100)]
             if np.max(np.abs(segment)) < 1e-5:
                 continue
-            raw = self.feature(segment)
-            if raw is None:
+            sample = (self.feature(segment), None) if self.feature else self._embedding(segment)
+            if sample is None or sample[0] is None:
                 continue
+            raw, pitch = sample
             vector = np.asarray(raw, dtype=np.float32)
             norm = np.linalg.norm(vector)
             if vector.ndim != 1 or not isfinite(norm) or norm < 1e-8:
                 continue
             vector = vector / norm
-            chosen = who or self._match(vector)
+            chosen = who or self._match(vector, pitch)
             turn["who"] = chosen
             # Never let a guessed assignment teach a named voice. Repeated windows count once.
             if chosen and (who or chosen.startswith("voice-")):
                 if chosen in self.groups or len(self.groups) < 32:
                     history = self.groups.setdefault(chosen, OrderedDict())
-                    history[key] = vector
+                    history[key] = (vector, pitch)
                     if len(history) > 5:
                         history.popitem(last=False)
             self._remember(key, chosen)
-        from delivery import direct
-        return direct(result)
+        return self.levels.direct(result, start)
