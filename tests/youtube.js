@@ -51,7 +51,7 @@ function addTranscript(window, { layout = "new", open = false, data = true, rows
   const make = (parent, tag, className = "", text = "") => {
     const node = parent.appendChild(document.createElement(tag));
     if (className) node.className = className;
-    if (text) node.textContent = text;
+    if (text) node.append(...text.split("<br>").flatMap((t, i) => (i ? [document.createElement("br"), t] : [t])));
     return node;
   };
   const shelf = { clicks: 0, closed: 0, rows, video, data };
