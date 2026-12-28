@@ -119,6 +119,8 @@
   const ROW = "transcript-segment-view-model, ytd-transcript-segment-renderer"; // newer, older
   const isOpen = (panel) => panel?.getAttribute("visibility") === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED";
 
+  const withBreaks = (node) => [...node.childNodes].map((n) => (n.nodeName === "BR" ? "\n" : n.childNodes.length ? withBreaks(n) : n.textContent)).join("");
+
   // The rows of one panel: the open one if there are several, so a hidden copy isn't read twice.
   function panelRows() {
     const all = [...document.querySelectorAll(ROW)].filter((row) => !row.parentElement.closest(ROW));
@@ -129,8 +131,9 @@
       if (row.closest(PANEL) !== panel) continue;
       // The time is the first thing that is only a time. The newer rows spell it out next to it for screen readers.
       const time = [...row.querySelectorAll("*")].map((node) => node.textContent.trim()).find((t) => /^(?:\d+:)?\d{1,2}:\d\d$/.test(t));
-      const text = row.querySelector(".ytAttributedStringHost, .segment-text, .yt-core-attributed-string")?.textContent;
-      if (time && text) rows.push({ time, text });
+      const words = row.querySelector(".ytAttributedStringHost, .segment-text, .yt-core-attributed-string");
+      const text = words?.textContent; // leaves out <br>, which can be where the speaker changes
+      if (time && text) rows.push({ time, text, rows: words.querySelector("br") ? withBreaks(words) : text });
     }
     return { rows, last: all.at(-1) };
   }
@@ -425,6 +428,8 @@
     .on button[aria-pressed=true] { border-left-color: #f0b429; }
     .on span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .on span + span { color: #c9c6be; }
+    .on .part { padding-left: 8px; }
+    .shared { font-size: 12px; margin-top: 4px; }
     .who span:first-child { color: #f0b429; }
     .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     select { font: inherit; width: 100%; padding: 3px; border-radius: 6px; border: 0; background: #2b2d34; color: inherit; }
@@ -537,8 +542,9 @@
     if (show.state === "reading" && show.step) toggle.textContent = "Casting...";
     write(voices, show.state !== "idle" && show.provider ? `Voices: ${PROVIDERS[show.provider]}` : "");
     const count = show.lines.length;
+    const shared = show.lines.filter((line) => line.parts).length;
     write(captions, count
-      ? `${count} lines read (${show.source})${show.original ? `, plus ${show.original.lines.length} in ${show.original.language}` : ""}`
+      ? `${count} lines read (${show.source})${shared ? `, ${shared} with more than one speaker` : ""}${show.original ? `, plus ${show.original.lines.length} in ${show.original.language}` : ""}`
       : show.state === "reading" ? "Getting the captions. An ad has to finish first." : "");
     const now = show.dubber?.report();
     write(progress, now ? `${now.readyAhead} ready ahead. ${show.made} voiced, ${show.saved} from saved clips` : "");
@@ -636,9 +642,13 @@
         const button = make("button", nowOn, { type: "button", title: holding ? "Click to let go of this line" : "Click to hold on to this line" });
         button.dataset.spot = button.dataset.line = line.index;
         button.setAttribute("aria-pressed", String(line.index === chosen?.index));
-        make("span", button, { textContent: `${holding ? "Held: " : ""}${nameOf(line.who)}` });
-        make("span", button, { textContent: line.text });
+        make("span", button, { textContent: `${holding ? "Held: " : ""}${nameOf(line.who)}${line.parts ? ", whole caption" : ""}` });
+        if (!line.parts) make("span", button, { textContent: line.text });
+        for (const { name, text } of line.parts || []) make("span", button, { className: "part", textContent: `${name || "–"}${name ? ":" : ""} ${text}` });
         button.addEventListener("click", () => { show.picked = holding ? null : line.index; drawNow(); });
+      }
+      if (lines.some((l) => l.parts && l.index === chosen?.index)) {
+        make("p", nowOn, { className: "shared", textContent: "This caption marks more than one speaker. They share one voice for now, so your choice changes all of it." });
       }
       if (!lines.length && show.dubber && show.cast) make("p", nowOn, { textContent: "No line right now." });
     });
