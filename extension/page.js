@@ -10,11 +10,22 @@
 
   const kept = new Map(); // "video|language|kind" -> the reply, exactly as it came
   const blanks = new Map(); // "video|language|kind" -> how many replies came back with nothing in them
+  const asking = new Map(); // "video|language|kind" -> requests YouTube is still waiting on
   const CAPTIONS = /\/api\/timedtext\b/;
   const TRANSCRIPT = /\/youtubei\/v1\/(get_transcript|get_panel)\b/;
 
   const tell = (message) => window.postMessage({ from: "mimicast-page", ...message }, location.origin);
   const currentVideo = () => new URLSearchParams(location.search).get("v") || "";
+
+  // Notes a caption request, and returns what to call when it's over, whatever came of it.
+  function begun(address) {
+    const url = new URL(address, location.href);
+    if (!CAPTIONS.test(url.pathname) || url.searchParams.get("tlang")) return () => {};
+    const name = ["v", "lang", "kind"].map((key) => url.searchParams.get(key) || "").join("|");
+    const add = (n) => asking.set(name, (asking.get(name) || 0) + n);
+    add(1);
+    return () => add(-1);
+  }
 
   // `asked` is the video on the page when the request went out. The answer can come after a move to another one.
   function keep(address, text, asked) {
@@ -43,7 +54,7 @@
     try {
       const address = typeof input === "string" ? input : input?.url || String(input);
       const video = currentVideo();
-      if (wanted(address)) reply.then((r) => r.clone().text()).then((text) => keep(address, text, video)).catch(() => {});
+      if (wanted(address)) reply.then((r) => r.clone().text()).then((text) => keep(address, text, video)).catch(() => {}).finally(begun(address));
     } catch { /* never get in YouTube's way */ }
     return reply;
   };
@@ -53,6 +64,7 @@
     try {
       if (wanted(String(address))) {
         const video = currentVideo();
+        this.addEventListener("loadstart", () => { this.addEventListener("loadend", begun(String(address)), { once: true }); }, { once: true });
         this.addEventListener("load", () => {
           try {
             const type = this.responseType;
@@ -114,7 +126,8 @@
       if (over()) break;
       const had = empty();
       step();
-      for (let i = 0; i < 30 && !has() && !over() && (told || empty() === had); i++) await pause(50);
+      // A slow reply is worth waiting for: asking again would throw it away and start over.
+      for (let i = 0; (i < 30 || (i < 100 && asking.get(name) > 0)) && !has() && !over() && (told || empty() === had); i++) await pause(50);
       if (has()) break;
       if (!told && empty() > had && empty() >= ENOUGH) {
         if (once) break;

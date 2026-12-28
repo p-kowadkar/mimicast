@@ -103,8 +103,9 @@ function addTranscript(window, { layout = "new", open = false, data = true, rows
   return shelf;
 }
 
+// `slow` is how long each caption reply takes.
 // `empty` is whether caption replies come back with nothing in them, or how many do before a real one.
-function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, stored = { token }, cast = true, transcript = null, detect = null } = {}) {
+function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, slow = 0, stored = { token }, cast = true, transcript = null, detect = null } = {}) {
   const dom = new JSDOM('<!doctype html><body><div id="movie_player"><video></video></div></body>', {
     url: `https://www.youtube.com/watch?v=${video}`, runScripts: "outside-only", pretendToBeVisual: true,
   });
@@ -112,6 +113,7 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
   let panel_reply = "";
   // What the page had before any script ran.
   window.fetch = async (address) => ({ clone: () => ({ text: async () => {
+    if (slow && address.includes("timedtext")) await wait(slow);
     const url = new URL(address, "https://www.youtube.com");
     if (url.pathname.startsWith("/youtubei/")) return panel_reply;
     if (typeof empty === "number" ? empty-- > 0 : empty) return "";

@@ -217,6 +217,13 @@ test("on the page", { concurrency: true }, async (t) => {
     await until(() => /211 lines read \(English\)/.test(page.text()), 9000, page.text());
   });
 
+  check("a slow reply is waited for instead of asked for again", async (t) => {
+    const page = open(t, { slow: 2200 });
+    page.press();
+    await until(() => /211 lines read \(English\)/.test(page.text()), 5000, page.text());
+    assert.equal(page.state.requests.length, 1);
+  });
+
   check("an empty reply from before the click counts", async (t) => {
     const page = open(t, { empty: true, captionsOn: true, transcript: { rows: ROWS } });
     await wait(200);
