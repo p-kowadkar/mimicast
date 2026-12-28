@@ -63,7 +63,7 @@ function stage({ lines, takes = 1, saved = false, at = 0, playing = true, ...set
 }
 const every = (gap, count, from = 2) => Array.from({ length: count }, (_, i) => from + i * gap);
 
-test("new speech is made shortly before it's needed, saved speech is read a minute ahead", async () => {
+test("speech is made shortly before it's needed, and a replay asks for nothing the first watch didn't", async () => {
   const fresh = stage({ lines: every(2, 100), takes: 0.3, saved: false });
   fresh.start();
   await fresh.run(20);
@@ -71,8 +71,8 @@ test("new speech is made shortly before it's needed, saved speech is read a minu
   assert.equal(fresh.trace.summary().cues.missed, 0);
   const again = stage({ lines: every(2, 100), takes: 0, saved: true });
   again.start();
-  await again.run(5);
-  assert.ok(again.asks.length >= 30, `${again.asks.length}`);
+  await again.run(20);
+  assert.deepEqual(again.asked(), fresh.asked());
 });
 
 test("slow speech and fast playback look further ahead, but never past the limit", async () => {

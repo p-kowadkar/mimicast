@@ -15,7 +15,7 @@
 
   const DEFAULTS = {
     ahead: 60,        // the most seconds of video to keep voiced in advance
-    near: 15,         // the least, in real seconds. New speech stays near this, because a viewer who leaves wastes the rest
+    near: 15,         // the usual, in real seconds. A viewer who leaves wastes whatever was voiced beyond that
     parallel: 4,      // clips asked for at once
     alone: 0,         // a line due within this many seconds isn't slowed down by later ones
     lead: 1.5,        // seconds before a line that its sound is booked with the audio clock
@@ -92,7 +92,7 @@
       this.joining = true;       // true right after a start, pause or jump
       this.running = false;
       this.loading = new Map();  // unit -> its request that's still on the way
-      this.recent = [];          // the last few replies: seconds each took to make, 0 for a saved one
+      this.recent = [];          // seconds each of the last few new clips took to make
       this.moved = false;        // true after a jump, until requests for the old place are called off
       this.started = new Map();  // line -> how late it began, in milliseconds
       this.cut = new Set();
@@ -190,12 +190,11 @@
       return this.context.outputLatency || this.context.baseLatency || 0;
     }
 
-    // How far ahead to voice, in seconds of video. Saved clips cost nothing, so they're read as far as it goes.
-    // New ones are kept close, further when they take longer to make.
+    // How far ahead to voice, in seconds of video: further when speech takes longer to make. A run of saved
+    // clips doesn't extend it, or a replay would pay for lines past the point where the last watch ended.
     reach() {
       const { ahead, near } = this.set;
       const slowest = Math.max(0, ...this.recent);
-      if (this.recent.length && !slowest) return ahead;
       return Math.min(ahead, Math.max(near, slowest * 8) * Math.max(1, this.video.playbackRate));
     }
 
@@ -262,7 +261,7 @@
           stamp = trace?.dispatch(line, { media: video.currentTime, rate: video.playbackRate, playing: playing() });
           const asked = Date.now();
           const { samples, rate, saved } = await this.getClip(line, stamp, signal);
-          this.recent = [...this.recent.slice(-7), saved === false ? Math.max(0.01, (Date.now() - asked) / 1000) : 0];
+          if (saved === false) this.recent = [...this.recent.slice(-7), (Date.now() - asked) / 1000];
           const began = trace?.now();
           const clean = Sound.trim(samples, rate);
           trim_ms += trace?.now() - began;

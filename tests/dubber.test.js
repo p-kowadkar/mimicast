@@ -83,11 +83,11 @@ test("starts every line on its caption, even with slow timers", async () => {
   }
 });
 
-test("reads about a minute ahead and no further", async () => {
+test("voices about 15 seconds ahead and no further", async () => {
   const s = stage({ lines: every(3, 100) });
   s.dubber.start();
   await s.run(5);
-  assert.ok(s.asks.length >= 20 && s.asks.length <= 23, `${s.asks.length}`);
+  assert.ok(s.asks.length >= 6 && s.asks.length <= 7, `${s.asks.length}`);
 });
 
 test("silences the original under a line, joins short gaps, and brings it back", async () => {
@@ -388,7 +388,7 @@ test("late replies for an earlier choice never play", async () => {
 });
 
 test("someone who comes back later keeps their clips when another line changes", async () => {
-  const s = stage({ lines: [[2, "A one", "a"], [5, "B one", "b"], [20, "A two", "a"], [23, "B two", "b"]] });
+  const s = stage({ lines: [[2, "A one", "a"], [5, "B one", "b"], [11, "A two", "a"], [14, "B two", "b"]] });
   s.dubber.start();
   await s.run(1);
   s.assign({ 3: "a" });

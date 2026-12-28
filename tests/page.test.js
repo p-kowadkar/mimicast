@@ -147,7 +147,7 @@ for (const [name, launch] of [["stand-in", standIn], ["real helper", realHelper]
     await until(() => page.text().includes("plus 251 in Japanese"), 5000, "the original's captions");
     assert.equal(page.state.track.languageCode, "en");
     assert.equal(page.state.requests.filter((r) => r === "en").length, 2, "once by the page, once when put back");
-    await until(() => /, [1-9]\d from saved/.test(page.text()), 15000, "saved clips");
+    await until(() => /, [5-9] from saved/.test(page.text()), 15000, "saved clips");
   });
 
   await t.test("a Korean show loads the same way", async (t) => {
