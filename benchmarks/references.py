@@ -11,9 +11,9 @@ from measure import LINES, REPEAT, generate, mix
 from profiles import Models, combine, profile
 
 
-def recognize(spans, feature, labels, edits, observe=1.5):
+def recognize(spans, feature, labels, edits, observe=1.5, *, cutoff=.45):
     def match(history, sample, new_id):
-        return profile(history, sample, None)  # never turn a stranger into a new reference
+        return profile(history, sample, None, cutoff=cutoff)  # never turn a stranger into a new reference
 
     return follow(spans, feature, labels=labels, edits=edits, observe=observe,
                   matcher=match, confirmed_only=True)
@@ -33,14 +33,19 @@ def score(truth, answers, speakers, start):
                 unseen=unseen, false_matches=false_matches)
 
 
-def run(models, lang):
+def script(lang):
     # The same two prompts for each speaker. No test sentence in the references.
     prompts = {"ja": ("明日は雨になるそうです。", "窓を開けてもいいですか？"),
                "ko": ("내일 비가 온다고 합니다.", "창문을 열어도 될까요?")}
     voices = list(dict.fromkeys(voice for voice, _ in LINES[lang]))
     refs = [(voice, text) for text in prompts[lang] for voice in voices]
     strangers = [item for item in REPEAT[lang] if item[0] not in voices]
-    lines = refs + LINES[lang] + strangers
+    return voices, refs, LINES[lang] + strangers
+
+
+def run(models, lang):
+    voices, refs, probes = script(lang)
+    lines = refs + probes
     audio, times = generate(lines)
     clean, noise = mix(audio)
     audio = clean + noise

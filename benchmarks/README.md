@@ -163,6 +163,36 @@ scores known voices separately from false matches on unseen voices. Reference
 lines do not earn points. The test uses fresh synthetic speech, adds noise
 and saves no voice profiles. This comparison runs outside the extension.
 
+### Caption timing and short replies
+
+Run `.venv/bin/python speaker_windows.py` from this directory with Node, the
+local models and macOS voices installed. Each Japanese and Korean scene starts
+with two confirmed examples per familiar voice. The test changes the length
+of replies and introduces voices that have no examples. Only the opening
+examples teach the matcher. The remaining labels are used for scoring.
+
+The same generated audio is tested with accurate times, then shifted by
+250, 500 and 1000 ms in both directions. The separate `transcript` case rounds
+each start down to a whole second and uses the player's row parser to infer
+ends. It assumes one row per turn. A real transcript can merge multiple turns.
+
+Compare both cosine cutoffs at the cue start, after up to 0.75 or 1.5 seconds,
+and on hypothetical replay with the entire cue already analyzed. Each output
+row reports one setting. Compare settings on the same turns. Adding them
+together would count the same voices repeatedly.
+
+- Check `correct`, `wrong` and `unresolved` for familiar voices alongside
+  `false_matches` for unfamiliar voices. A stricter cutoff can reject both.
+- `recovered` counts correct returns after an intervening speaker within
+  the test passage. The opening examples do not count as returns.
+- `by_caption` and `by_speech` count assignments available at the caption
+  start and the actual generated line start, including wrong assignments.
+  These are optimistic bounds before inference and synthesis costs.
+  Check `no_overlap` for assignments from windows containing none of the
+  intended line. An early answer can come entirely from the preceding voice.
+
+The experiment stores no audio or profiles and makes no playback decisions.
+
 ## Repeatable checks
 
 In another terminal, from `benchmarks/`, with the server running and Node installed,
