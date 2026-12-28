@@ -83,6 +83,35 @@ reports decisions by 0, 1500 and 3000 ms after each new line starts, including
 missing decisions and disagreements. These are hypothetical delays for
 observation alone. They exclude translation, speech generation and playback.
 
+## Returning speakers
+
+From `benchmarks/`, run the following checks with the prepared environment.
+They use fresh macOS speech and the local character model. No server or
+previously saved clips are needed.
+
+```sh
+.venv/bin/python -m unittest test_continuity
+.venv/bin/python continuity.py
+.venv/bin/python continuity.py --observe 1 --offset-ms -250
+```
+
+For each of two Japanese and two Korean scenes the script compares the same
+noisy mix with a 12-second lookback and with all earlier cues in that scene
+(`lookback_s: null`). It knows the cue boundaries. It uses at most the first
+1.5 seconds of each cue to decide, then uses the completed cue only for later
+matches. The generator's voice labels are withheld until scoring. Short or
+overlapping speech and ties between people can go unassigned. Use `--observe`
+to vary the available seconds and `--offset-ms` to shift the caption times.
+
+- `correct / adjacent` counts correct same-speaker or change decisions.
+- `kept / returns` checks whether a speaker returning after another person
+  gets their first voice back and a different voice from the preceding line.
+  An unknown on either side counts as a miss.
+- `grouped / total` measures anonymous groups after one-to-one matching.
+  None of these scores measures character names.
+- `feature_p50_ms` measures median audio preprocessing and embedding time per
+  sample. It excludes waiting for speech, matching, synthesis and playback.
+
 ## Repeatable checks
 
 In another terminal, from `benchmarks/`, with the server running and Node installed,
