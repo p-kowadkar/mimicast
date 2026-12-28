@@ -1,7 +1,7 @@
 // The small panel on YouTube's watch page, and the glue between captions, helper and player.
 (function () {
   "use strict";
-  const { parse, fromRows, choose } = globalThis.MimicastCaptions;
+  const { parse, fromRows, transcriptLanguage, choose } = globalThis.MimicastCaptions;
   const { Dubber } = globalThis.MimicastDubber;
   const { readWav } = globalThis.MimicastAudio;
   const { Trace } = globalThis.MimicastTrace;
@@ -20,7 +20,7 @@
 
   function fresh(video) {
     return { video, state: "idle", lines: [], source: "", language: "", original: null, hearing: null, title: "", channel: "",
-      provider: "", choice: "", cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, trace: null, from: null };
+      provider: "", choice: "", cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, leftover: "", trace: null, from: null };
   }
 
   // ---- messages ----------------------------------------------------------------------------
@@ -89,7 +89,8 @@
       }
     }
     if (show !== mine) return;
-    const lines = await readTranscript(mine, language);
+    const lines = await readTranscript(mine, language, tracks);
+    if (show !== mine) return;
     if (lines.length) {
       mine.lines = lines;
       mine.source = "transcript panel";
@@ -112,33 +113,104 @@
     if (mine.dubber) mine.dubber.original = lines;
   }
 
-  // Fallback: open YouTube's own transcript and copy it, from its data if possible, otherwise off the page.
-  async function readTranscript(mine, language) {
-    const button = document.querySelector("ytd-video-description-transcript-section-renderer button");
-    if (!button) return [];
-    button.click();
-    for (let i = 0; i < 30 && !mine.transcript; i++) await pause(100);
-    let lines = parse(mine.transcript);
-    if (!lines.length) {
-      const rows = new Map();
-      for (let still = 0; still < 4 && show === mine;) {
-        const found = [...document.querySelectorAll("ytd-transcript-segment-renderer, transcript-segment-view-model")];
-        const before = rows.size;
-        for (const row of found) {
-          const time = row.textContent.match(/\b(?:\d+:)?\d{1,2}:\d\d\b/)?.[0];
-          const text = row.querySelector(".segment-text, .yt-core-attributed-string")?.textContent;
-          if (time && text) rows.set(`${time}|${text}`, { time, text });
-        }
-        found.at(-1)?.scrollIntoView();
-        still = rows.size === before ? still + 1 : 0;
-        await pause(250);
-      }
-      lines = fromRows([...rows.values()]);
+  // ---- the transcript panel, for when the captions come back empty ---------------------------
+
+  const PANEL = "ytd-engagement-panel-section-list-renderer";
+  const ROW = "transcript-segment-view-model, ytd-transcript-segment-renderer"; // newer, older
+  const isOpen = (panel) => panel?.getAttribute("visibility") === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED";
+
+  // The rows of one panel: the open one if there are several, so a hidden copy isn't read twice.
+  function panelRows() {
+    const all = [...document.querySelectorAll(ROW)].filter((row) => !row.parentElement.closest(ROW));
+    const panels = [...new Set(all.map((row) => row.closest(PANEL)))];
+    const panel = panels.find(isOpen) || panels[0];
+    const rows = [];
+    for (const row of all) {
+      if (row.closest(PANEL) !== panel) continue;
+      // The time is the first thing that is only a time. The newer rows spell it out next to it for screen readers.
+      const time = [...row.querySelectorAll("*")].map((node) => node.textContent.trim()).find((t) => /^(?:\d+:)?\d{1,2}:\d\d$/.test(t));
+      const text = row.querySelector(".ytAttributedStringHost, .segment-text, .yt-core-attributed-string")?.textContent;
+      if (time && text) rows.push({ time, text });
     }
-    // The panel picks its own language. Don't read Japanese out in an English voice.
-    const text = lines.map((l) => l.text).join("");
+    return { rows, last: all.at(-1) };
+  }
+  const written = ({ rows }) => rows.map((row) => `${row.time}|${row.text}`).join("\n");
+
+  // The lines in the panel's data, or off the page. The last video's rows stay up for a moment after a move.
+  function transcriptOnHand(mine) {
+    const lines = parse(mine.transcript);
+    if (lines.length) return { lines };
+    const page = panelRows();
+    return page.rows.length && written(page) !== mine.leftover ? { page } : null;
+  }
+
+  // Long lists can load as they're scrolled. Rows are told apart by time, text and which repeat they are.
+  async function scrollRows(mine) {
+    const seen = new Map();
+    let box = null;
+    let top = 0;
+    for (let still = 0, end = Date.now() + 20000; still < 4 && show === mine && Date.now() < end;) {
+      const { rows, last } = panelRows();
+      const before = seen.size;
+      const repeats = new Map();
+      for (const row of rows) {
+        const key = `${row.time}|${row.text}`;
+        repeats.set(key, (repeats.get(key) || 0) + 1);
+        const name = `${key}|${repeats.get(key)}`;
+        if (!seen.has(name)) seen.set(name, row);
+      }
+      if (!box) {
+        box = last?.parentElement;
+        while (box && !(box.clientHeight && box.scrollHeight > box.clientHeight)) box = box.closest(PANEL) === box ? null : box.parentElement;
+        top = box?.scrollTop || 0;
+      }
+      if (box) box.scrollTop = box.scrollHeight; // only the list moves, never the page
+      still = seen.size === before ? still + 1 : 0;
+      await pause(250);
+    }
+    if (box && show === mine) box.scrollTop = top;
+    return fromRows([...seen.values()]);
+  }
+
+  // Null when it's fine, otherwise the name of the language it's in, or "" when that's not known.
+  async function wrongLanguage(mine, lines, language, tracks) {
+    const base = language.split("-")[0];
+    const named = transcriptLanguage(mine.transcript);
+    const code = named && tracks?.find((t) => t.name === named)?.languageCode;
+    if (code) return code.split("-")[0] === base ? null : languageName(code);
+    const text = lines.map((l) => l.text).join(" ");
+    // Chrome's own detector works on this computer and needs no permission.
+    const guess = await Promise.resolve(chrome.i18n?.detectLanguage?.(text.slice(0, 5000))).catch(() => null);
+    const top = guess?.isReliable && guess.languages[0]?.language;
+    if (top) return top.split("-")[0] === base ? null : languageName(top);
     const latin = (text.match(/\p{Script=Latin}/gu) || []).length / ((text.match(/\p{L}/gu) || []).length || 1);
-    return language.startsWith("en") === latin > 0.6 ? lines : [];
+    return base === "en" === latin > 0.6 ? null : "";
+  }
+
+  // Copies the transcript, opening the panel only if its lines aren't there yet, and closing it again after.
+  async function readTranscript(mine, language, tracks) {
+    let found = transcriptOnHand(mine);
+    const were = [...document.querySelectorAll(PANEL)].filter(isOpen);
+    // Twice, because the first button can still be the last video's.
+    for (let i = 0; i < 2 && !found && show === mine; i++) {
+      document.querySelector("ytd-video-description-transcript-section-renderer button")?.click();
+      for (let wait = 0; wait < 25 && !found && show === mine; wait++) {
+        await pause(100);
+        found = transcriptOnHand(mine);
+      }
+    }
+    const lines = !found || show !== mine ? [] : found.lines || await scrollRows(mine);
+    if (show !== mine) return [];
+    for (const panel of document.querySelectorAll(PANEL)) {
+      if (isOpen(panel) && !were.includes(panel)) panel.querySelector("#visibility-button button")?.click();
+    }
+    // The panel follows YouTube's own language. Don't read Japanese out in an English voice.
+    const other = lines.length ? await wrongLanguage(mine, lines, language, tracks) : null;
+    if (other !== null) {
+      const wanted = languageName(language.split("-")[0]);
+      throw new Error(`YouTube's transcript ${other ? `is in ${other}, not ${wanted}` : `isn't in ${wanted}`}. Set YouTube's language to ${wanted} and reload, or load a caption file.`);
+    }
+    return lines;
   }
 
   // ---- casting -------------------------------------------------------------------------------
@@ -481,7 +553,9 @@
     const video = videoOnPage();
     if (video === show.video) return;
     show.dubber?.stop();
+    const leftover = show.video ? written(panelRows()) : show.leftover;
     show = fresh(video);
+    show.leftover = leftover;
     draw();
   }
 

@@ -15,11 +15,15 @@
   const tell = (message) => window.postMessage({ from: "mimicast-page", ...message }, location.origin);
   const currentVideo = () => new URLSearchParams(location.search).get("v") || "";
 
-  function keep(address, text) {
+  // `asked` is the video on the page when the request went out. The answer can come after a move to another one.
+  function keep(address, text, asked) {
     if (!text) return;
     const url = new URL(address, location.href);
     if (TRANSCRIPT.test(url.pathname)) {
-      if (text.includes("transcriptSegment")) tell({ type: "transcript", video: currentVideo(), text });
+      if (!text.includes("transcriptSegment")) return;
+      // Right after a move the old video's button is still there. Its rows name the video they belong to.
+      const named = text.match(/"videoId":\s*"([^"]+)"/)?.[1];
+      tell({ type: "transcript", video: named || asked, text });
       return;
     }
     const get = (name) => url.searchParams.get(name) || "";
@@ -36,7 +40,8 @@
     const reply = realFetch.apply(this, arguments);
     try {
       const address = typeof input === "string" ? input : input?.url || String(input);
-      if (wanted(address)) reply.then((r) => r.clone().text()).then((text) => keep(address, text)).catch(() => {});
+      const video = currentVideo();
+      if (wanted(address)) reply.then((r) => r.clone().text()).then((text) => keep(address, text, video)).catch(() => {});
     } catch { /* never get in YouTube's way */ }
     return reply;
   };
@@ -45,13 +50,14 @@
   XMLHttpRequest.prototype.open = function (method, address) {
     try {
       if (wanted(String(address))) {
+        const video = currentVideo();
         this.addEventListener("load", () => {
           try {
             const type = this.responseType;
             const text = !type || type === "text" ? this.responseText
               : type === "json" ? JSON.stringify(this.response)
               : type === "arraybuffer" ? new TextDecoder().decode(this.response) : "";
-            keep(String(address), text);
+            keep(String(address), text, video);
           } catch { /* never get in YouTube's way */ }
         });
       }

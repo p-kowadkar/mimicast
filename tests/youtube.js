@@ -44,14 +44,75 @@ function background(stored, port) {
   });
 }
 
-function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, stored = { token }, cast = true } = {}) {
+// YouTube's transcript panel, in its newer or older layout, with made-up rows: { time: "1:02", text, ms }.
+// `data` is whether the panel's reply can be read, `late` how many rows only show up after scrolling.
+function addTranscript(window, { layout = "new", open = false, data = true, rows, late = 0, video = "kosys", language = "", button = true }, ask) {
+  const { document } = window;
+  const make = (parent, tag, className = "", text = "") => {
+    const node = parent.appendChild(document.createElement(tag));
+    if (className) node.className = className;
+    if (text) node.textContent = text;
+    return node;
+  };
+  const shelf = { clicks: 0, closed: 0, rows, video, data };
+  const panel = make(document.body, "ytd-engagement-panel-section-list-renderer");
+  const show = (yes) => panel.setAttribute("visibility", `ENGAGEMENT_PANEL_VISIBILITY_${yes ? "EXPANDED" : "HIDDEN"}`);
+  show(false);
+  const close = make(make(panel, "div"), "button");
+  close.parentElement.id = "visibility-button";
+  close.addEventListener("click", () => { shelf.closed++; show(false); });
+  const list = make(panel, "div");
+  const add = ({ time, text }) => {
+    if (layout === "new") {
+      const row = make(list, "transcript-segment-view-model");
+      make(row, "div", "ytwTranscriptSegmentViewModelTimestamp", time);
+      make(row, "div", "ytwTranscriptSegmentViewModelTimestampA11yLabel", `${Number(time.split(":").at(-1))} seconds`);
+      make(row, "span", "ytAttributedStringHost", text);
+    } else {
+      const row = make(make(list, "ytd-transcript-segment-renderer"), "div", "segment");
+      make(row, "div", "segment-timestamp", `\n  ${time}\n`);
+      make(row, "yt-formatted-string", "segment-text", text);
+    }
+  };
+  let below = [];
+  Object.defineProperties(list, {
+    clientHeight: { value: 400 }, scrollHeight: { get: () => 400 + 20 * below.length + 1 },
+    scrollTop: { get: () => shelf.scrolled || 0, set: (to) => { shelf.scrolled = to; if (to > 0) setTimeout(() => below.splice(0, 2).forEach(add), 60); } },
+  });
+  shelf.fill = () => {
+    list.replaceChildren();
+    below = shelf.rows.slice(shelf.rows.length - late);
+    shelf.rows.slice(0, shelf.rows.length - late).forEach(add);
+  };
+  shelf.reply = () => JSON.stringify(layout === "new"
+    ? { content: shelf.rows.map(({ time, text }) => ({ timelineItemViewModel: { timestamp: time, contentItems: [{ transcriptSegmentViewModel: {
+      simpleText: text, timestamp: time, timestampA11yLabel: "some seconds" } }], tap: { videoId: shelf.video } } })) }
+    : { body: shelf.rows.map(({ ms, text }) => ({ transcriptSegmentRenderer: { startMs: String(ms), endMs: String(ms + 900), snippet: { runs: [{ text }] } } })),
+      footer: language && { transcriptFooterRenderer: { languageMenu: { sortFilterSubMenuRenderer: { subMenuItems: [
+        { title: "Something else", selected: false }, { title: language, selected: true }] } } } } });
+  shelf.open = () => {
+    show(true);
+    setTimeout(() => {
+      if (shelf.data) ask(layout === "new" ? "/youtubei/v1/get_panel" : "/youtubei/v1/get_transcript", shelf.reply());
+      shelf.fill();
+    }, 80);
+  };
+  shelf.isOpen = () => panel.getAttribute("visibility").endsWith("EXPANDED");
+  if (button) make(make(document.body, "ytd-video-description-transcript-section-renderer"), "button").addEventListener("click", () => { shelf.clicks++; shelf.open(); });
+  if (open) { show(true); shelf.fill(); }
+  return shelf;
+}
+
+function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, stored = { token }, cast = true, transcript = null, detect = null } = {}) {
   const dom = new JSDOM('<!doctype html><body><div id="movie_player"><video></video></div></body>', {
     url: `https://www.youtube.com/watch?v=${video}`, runScripts: "outside-only", pretendToBeVisual: true,
   });
   const { window } = dom;
+  let panel_reply = "";
   // What the page had before any script ran.
   window.fetch = async (address) => ({ clone: () => ({ text: async () => {
     const url = new URL(address, "https://www.youtube.com");
+    if (url.pathname.startsWith("/youtubei/")) return panel_reply;
     return empty ? "" : REPLIES[url.searchParams.get("lang")];
   } }) });
   window.eval(read("page.js"));
@@ -74,6 +135,8 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
       captionTracks: languages.map((l) => ({ languageCode: l, name: { simpleText: l } })) } } }),
   });
   if (captionsOn) player.setOption("captions", "track", { languageCode: "en" });
+
+  const shelf = transcript && addTranscript(window, transcript, (path, body) => { panel_reply = body; window.fetch(path); });
 
   // A video that plays in real time.
   const element = window.document.querySelector("video");
@@ -108,7 +171,7 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
   const sent = [];
   const send = (message) => { sent.push(message); return pass(message); };
   const refuse = async (message) => (message.type === "cast" ? { ok: true, data: { state: "failed", error: "no credits" } } : send(message));
-  window.chrome = { runtime: { id: "me", sendMessage: cast ? send : refuse } };
+  window.chrome = { ...(detect && { i18n: { detectLanguage: async (text) => detect(text) } }), runtime: { id: "me", sendMessage: cast ? send : refuse } };
   // jsdom leaves event.source empty; browsers fill it in.
   window.postMessage = (data) => setTimeout(() => window.dispatchEvent(new window.MessageEvent("message", { data: structuredClone(data), source: window })), 0);
   const copied = [];
@@ -117,7 +180,7 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
   for (const name of JSON.parse(read("manifest.json")).content_scripts[1].js) window.eval(read(name));
 
   return {
-    window, state, sounds, levels, element, sent,
+    window, state, sounds, levels, element, sent, shelf,
     async timings() {
       const button = [...panel.querySelectorAll("button")].find((b) => b.textContent === "Copy timings");
       if (button.hidden) return null;

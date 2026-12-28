@@ -34,10 +34,12 @@
       .filter((c) => Number.isFinite(c.start) && tidy(c.raw))
       .sort((a, b) => a.start - b.start)
       .map((c, index) => ({ index, start: c.start, end: c.end, raw: tidy(c.raw), text: spoken(c.raw) }));
-    lines.forEach((line, i) => {
-      const next = lines[i + 1];
+    let next; // the first line that starts later, not one that shares this start
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (lines[i + 1]?.start > line.start) next = lines[i + 1];
       if (!(line.end > line.start)) line.end = next ? Math.max(next.start, line.start + 0.5) : line.start + 4;
-    });
+    }
     return lines;
   }
 
@@ -51,17 +53,34 @@
       })));
   }
 
+  const seconds = (time) => String(time).split(":").reduce((total, part) => total * 60 + parseFloat(part), 0);
+
   // The transcript panel's reply: the rows sit at different depths in different layouts, so look for them.
+  // The newer rows only have the time as shown, like "1:02".
   function fromTranscript(data) {
     const cues = [];
     const words = (s) => s?.simpleText ?? s?.content ?? (s?.runs || []).map((r) => r.text).join("");
     (function walk(node) {
       if (!node || typeof node !== "object") return;
       const row = node.transcriptSegmentRenderer;
+      const shown = node.transcriptSegmentViewModel;
       if (row) cues.push({ start: row.startMs / 1000, end: row.endMs / 1000, raw: words(row.snippet) });
+      else if (shown) cues.push({ start: seconds(shown.timestamp), end: NaN, raw: words(shown) });
       else Object.values(node).forEach(walk);
     })(data);
     return finish(cues);
+  }
+
+  // The language picked in the panel's own menu, as YouTube names it. The newer panel doesn't say, so "".
+  function transcriptLanguage(text) {
+    let name = "";
+    try {
+      JSON.parse(text, (key, value) => {
+        if (key === "subMenuItems" && Array.isArray(value)) name ||= value.find((item) => item?.selected)?.title || "";
+        return value;
+      });
+    } catch { /* not readable, so nothing to say */ }
+    return name;
   }
 
   function fromXml(text) {
@@ -85,7 +104,7 @@
   }
 
   function fromTimedText(text) {
-    const clock = (s) => s.trim().replace(",", ".").split(":").reduce((total, part) => total * 60 + parseFloat(part), 0);
+    const clock = (s) => seconds(s.trim().replace(",", "."));
     const cues = [];
     for (const block of text.replace(/^\ufeff/, "").replace(/\r\n?/g, "\n").split(/\n[ \t]*\n+/)) {
       const rows = block.split("\n");
@@ -116,7 +135,7 @@
   // Rows read off the page itself: [{ time: "1:02", text }]. Only accurate to the second.
   function fromRows(rows) {
     return finish(rows.map(({ time, text }) => ({
-      start: time.split(":").reduce((total, part) => total * 60 + Number(part), 0), end: NaN, raw: text,
+      start: seconds(time), end: NaN, raw: text,
     })));
   }
 
@@ -131,7 +150,7 @@
     return tracks.filter((t) => score(t) >= 0).sort((a, b) => score(b) - score(a))[0] || null;
   }
 
-  const api = { parse, fromRows, choose, spoken };
+  const api = { parse, fromRows, transcriptLanguage, choose, spoken };
   if (typeof module !== "undefined") module.exports = api;
   else root.MimicastCaptions = api;
 })(globalThis);
