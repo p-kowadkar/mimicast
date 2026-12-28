@@ -132,4 +132,5 @@ class SceneVoices:
                     if len(history) > 5:
                         history.popitem(last=False)
             self._remember(key, chosen)
-        return result
+        from delivery import direct
+        return direct(result)

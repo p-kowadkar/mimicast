@@ -381,7 +381,9 @@
       if (show !== mine) return;
       const video = element();
       if (!video) throw new Error("I can't find the player. Reload the page.");
+      mine.delivery = delivery.value;
       mine.dubber = new Dubber({
+        fastest: Number(fitting.value),
         video, context, lines: performed(mine), original: mine.original?.lines, blocked: inAd,
         keep: performed(mine).filter((line) => line.mood === "sound"),
         under: Number(slider.value) / 100,
@@ -406,7 +408,12 @@
     const asked = trace.now();
     const ticket = crypto.randomUUID();
     signal.addEventListener("abort", () => askHelper({ type: "clipCancel", ticket }), { once: true });
-    const reply = await askHelper({ type: "clip", ticket, body: { provider, video: mine.video, line: line.parent ?? line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
+    const direction = provider === "local" ? mine.delivery : line.mood;
+    const parent = mine.lines[line.parent ?? line.index];
+    const hint = direction === "auto" && line.parent == null
+      ? (parent?.raw.match(/\[[^\]]{1,50}\]|\([^)]{1,50}\)/g) || []).join(" ").slice(0, 200) : "";
+    const room = line.room > 0 && line.room <= 120 ? line.room / (line.pieces?.length || 1) : undefined;
+    const reply = await askHelper({ type: "clip", ticket, body: { provider, video: mine.video, line: line.parent ?? line.index, text: line.text, who: line.who, mood: direction, ...(provider === "local" && { hint, room }), trace: stamp } });
     const back = trace.now();
     trace.mark("reply", { ...stamp, round_trip_ms: back - asked, helper_ms: reply?.helper_ms, saved: reply?.saved, status: reply?.status });
     const current = mine.trace === trace && mine.state === "on"; // not a late answer for a dub that has ended
@@ -435,7 +442,7 @@
 
   const STYLE = `
     :host { all: initial; position: fixed; right: 16px; bottom: 16px; z-index: 2100; font: 13px/1.45 system-ui, sans-serif; }
-    .box { width: 292px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; background: #17181c; color: #f3f1ec; box-shadow: 0 6px 24px #0008; }
+    .box { max-height: calc(100vh - 36px); overflow-y: auto; width: 292px; box-sizing: border-box; padding: 12px 14px; border-radius: 12px; background: #17181c; color: #f3f1ec; box-shadow: 0 6px 24px #0008; }
     .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
     b { font-size: 14px; }
     button, label { font: inherit; border: 0; border-radius: 8px; padding: 6px 12px; cursor: pointer; background: #2b2d34; color: inherit; }
@@ -504,6 +511,25 @@
   const file = make("input", pick, { type: "file", accept: ".srt,.vtt,.json,.json3,.xml,.ttml" });
   const copy = make("button", more, { type: "button", textContent: "Copy report" });
   const timings = make("button", more, { type: "button", textContent: "Copy timings", title: "Numbers only: no dialogue, names or video" });
+
+  const settings = make("details", box);
+  make("summary", settings, { textContent: "Delivery and timing" });
+  const selectSetting = (title, key, values) => {
+    const row = make("label", settings, { className: "mix", textContent: title });
+    const menu = make("select", row, { id: key });
+    for (const [value, textContent] of values) make("option", menu, { value, textContent });
+    menu.value = values.find(([v]) => v === localStorage.getItem(key))?.[0] || values[0][0];
+    menu.addEventListener("change", () => {
+      localStorage.setItem(key, menu.value);
+      if (show.state === "on") { end(); begin(); }
+    });
+    return menu;
+  };
+  const delivery = selectSetting("Local delivery", "mimicast-delivery",
+    [["auto", "Follow captions"], ["neutral", "Plain"], ["whisper", "Soft"], ["excited", "Energetic"]]);
+  const fitting = selectSetting("Maximum compression", "mimicast-fit",
+    [["1.25", "1.25×"], ["1", "Natural"], ["1.5", "1.5×"]]);
+  make("p", settings, { textContent: "Faster speech can save line endings. Changing either setting restarts the dub." });
 
   // YouTube treats keys pressed anywhere on the page as shortcuts.
   for (const name of ["keydown", "keyup", "keypress"]) host.addEventListener(name, (e) => e.stopPropagation());
@@ -582,6 +608,8 @@
     host.style.display = show.video ? "" : "none";
     toggle.textContent = { idle: "Dub this", reading: "Reading...", on: "Stop" }[show.state];
     toggle.disabled = show.state === "reading";
+    delivery.disabled = toggle.disabled || show.provider === "sarvam";
+    fitting.disabled = toggle.disabled;
     if (show.state === "reading" && show.step) toggle.textContent = "Casting...";
     write(voices, show.state !== "idle" && show.provider ? `Voices: ${PROVIDERS[show.provider]}` : "");
     const count = show.lines.length;
@@ -728,7 +756,7 @@
       if (!lines.length && show.dubber && show.cast) make("p", nowOn, { textContent: "No line right now." });
     });
     const names = [...new Set(lines.flatMap((l) => (l.turns || [l]).map((p) => nameOf(p.who))))].join(" + ");
-    castTitle.textContent = !lines.length ? castSummary() : `Now: ${names}${show.provider === "sarvam" ? `, ${chosen.mood}` : ""}`; // Local has no moods
+    castTitle.textContent = !lines.length ? castSummary() : `Now: ${names}${show.provider === "sarvam" ? `, ${chosen.mood}` : ""}`;
   }
 
   function reportText() {

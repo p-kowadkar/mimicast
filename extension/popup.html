@@ -42,6 +42,14 @@
     <button>Save</button>
   </fieldset>
 </form>
+<details id="compare" hidden>
+  <summary>Compare two Local readings</summary>
+  <label>Sample sentence <input id="sample" maxlength="220" value="Wait! You left your bag on the train!"></label>
+  <button type="button" id="sampleA">Play A</button>
+  <button type="button" id="sampleB">Play B</button>
+  <button type="button" id="reveal" disabled>Reveal</button>
+  <p id="answer" role="status"></p>
+</details>
 <p id="status" role="status"></p>
 <script src="lib/helper.js"></script>
 <script src="popup.js"></script>

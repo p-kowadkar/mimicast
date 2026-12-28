@@ -38,6 +38,7 @@ from weakref import WeakValueDictionary
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import casting  # noqa: E402
+import delivery  # noqa: E402
 import turns  # noqa: E402
 from cast_store import CastFiles  # noqa: E402
 from local_cast import LocalCasts  # noqa: E402
@@ -324,13 +325,17 @@ class Studio:
         finally:
             lock.release()
 
-    def clip(self, text, video, line, part=None, mood="neutral", trace=None, *, provider, gone=None):
+    def clip(self, text, video, line, part=None, mood="neutral", trace=None, *, provider, gone=None, room=None):
         """`gone` says whether the viewer has moved on. Speech that hasn't started then never does. A Sarvam
         call that's already out is charged either way, so it's finished and saved for the next time."""
         config = require_provider(provider)
         local = provider == "local"
         if local:
-            body = self.local.request(text, (part or {}).get("speaker") or config["local_voice"])
+            voice = (part or {}).get("speaker") or config["local_voice"]
+            if isinstance(self.local, MacSpeech):
+                body = self.local.request(text, voice, mood=mood, room=room)
+            else:
+                body = self.local.request(text, voice)
         else:
             body = request_body(text, config, part, mood)
         text = body["text"]
@@ -761,9 +766,17 @@ class Handler(BaseHTTPRequestHandler):
             raise SpeechError(400, "The request wasn't readable.")
         began = time.monotonic()
         who, mood = str(body.get("who") or "")[:4], str(body.get("mood") or "neutral")[:20]
+        if provider == "local" and mood == "auto":
+            hint = body.get("hint", "")
+            if not isinstance(hint, str) or len(hint) > 200:
+                raise SpeechError(400, "Invalid performance hint.")
+            mood = delivery.infer(hint + text)
+        room = body.get("room")
+        if room is not None and (type(room) not in (int, float) or not 0 < room <= 120):
+            raise SpeechError(400, "Invalid speech duration.")
         part = casts.part(video[:80], who) if who else None
         audio, saved = self.server.studio.clip(text.strip(), video[:80], line, part, mood, self.trace,
-                                               provider=provider, gone=self.hung_up)
+                                               provider=provider, gone=self.hung_up, room=room)
         if self.trace.fields:
             self.trace.mark("ready", hit=saved, duration_ms=duration_ms(audio))
         took = "saved" if saved else f"{time.monotonic() - began:.1f}s"

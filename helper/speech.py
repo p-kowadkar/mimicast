@@ -1,5 +1,6 @@
 """On-device English speech. Only installed voices are passed to the system synthesizer."""
 import io
+import delivery
 import re
 import subprocess
 import sys
@@ -112,12 +113,21 @@ class MacSpeech:
             raise SpeechError(503, status["local_error"])
         return status["local_voice"]
 
-    def request(self, text, voice):
+    def request(self, text, voice, mood="neutral", room=None):
         # Captions are untrusted. Keep speech commands out of the synthesizer and its cache.
         text = re.sub(r"\[\[.*?\]\]", " ", text, flags=re.S).translate(str.maketrans("[]\0", "   ")).strip()
         if not text:
             raise SpeechError(400, "There is no dialogue to speak.")
-        return {"provider": "local", "model": "macos-say-v1", "language_code": "en-US",
+        if mood == "auto":
+            mood = delivery.infer(text)
+        pace, gain = delivery.PRESETS.get(mood, (175, 1))
+        if room is not None and room > 0:
+            # Quantize rates so a short timing adjustment can reuse the same audio.
+            words = max(len(text.split()), len(re.findall(r"[ぁ-ヿ一-鿿]", text)) / 2)
+            needed = min(230, 10 * round(6 * words / max(.05, room)))
+            pace = max(pace, needed)
+        options = {"rate": pace, "gain": gain} if (pace, gain) != (175, 1) else {}
+        return {"provider": "local", "model": "macos-say-v1", **options, "language_code": "en-US",
                 "speaker": self.require(voice), "text": text, "speech_sample_rate": RATE}
 
     def speak(self, body, gone=None):
@@ -126,10 +136,11 @@ class MacSpeech:
         try:
             with tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / "line.wav"
-                render([SAY, "-v", name, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
+                speed = ["-r", str(body["rate"])] if "rate" in body else []
+                render([SAY, "-v", name, *speed, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
                         "-o", str(output)], body["text"].encode(), gone)
                 audio = output.read_bytes()
         except (OSError, subprocess.SubprocessError):
             raise SpeechError(503, "Local speech failed. Check the installed voice or choose another.") from None
         check_wav(audio)
-        return audio
+        return delivery.amplify(audio, body.get("gain", 1))

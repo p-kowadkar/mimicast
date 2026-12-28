@@ -27,6 +27,7 @@ function listVoices({ local_voices: voices = [], local_voice: chosen }) {
 function fill(reply, done) {
   const known = reply.ok && PROVIDERS.includes(reply.data.provider);
   field("fields").disabled = !known;
+  field("compare").hidden = !known || reply.data.provider !== "local";
   if (!reply.ok) return say(reply.error, true);
   const { data } = reply;
   const problem = MimicastHelper.problem(data);
@@ -73,3 +74,45 @@ chrome.storage.local.get("token").then(async ({ token }) => {
   field("token").value = token;
   fill(await MimicastHelper.call("/status"), "Connected.");
 });
+
+// Both trials use the same installed voice, text and local cache.
+let trial, preview, sequence = 0;
+function resetComparison() {
+  sequence++;
+  preview?.pause();
+  trial = { plain: crypto.getRandomValues(new Uint8Array(1))[0] % 2, heard: new Set() };
+  field("answer").textContent = "";
+  field("reveal").disabled = true;
+}
+resetComparison();
+for (const id of ["sample", "local_voice", "local", "sarvam"]) field(id).addEventListener("input", resetComparison);
+for (const [index, id] of ["sampleA", "sampleB"].entries()) {
+  field(id).addEventListener("click", async () => {
+    const turn = ++sequence;
+    preview?.pause();
+    const text = field("sample").value.trim();
+    if (!text) return;
+    field("answer").textContent = "Preparing…";
+    const reply = await MimicastHelper.call("/clip", { provider: "local", text, line: 0, video: "preview",
+      mood: index === trial.plain ? "neutral" : "auto" });
+    if (sequence !== turn) return;
+    if (!reply.ok) { field("answer").textContent = reply.error; return; }
+    const url = URL.createObjectURL(new Blob([reply.bytes], { type: "audio/wav" }));
+    preview = new Audio(url);
+    preview.onpause = preview.onended = () => URL.revokeObjectURL(url);
+    try {
+      await preview.play();
+      if (sequence !== turn) return;
+      trial.heard.add(index);
+      field("answer").textContent = "";
+      field("reveal").disabled = trial.heard.size < 2;
+    } catch {
+      URL.revokeObjectURL(url);
+      field("answer").textContent = "Could not play the sample.";
+    }
+  });
+}
+field("reveal").onclick = () => {
+  field("answer").textContent = (trial.plain ? "A follows the captions. B is plain." : "A is plain. B follows the captions.")
+    + " Neutral lines may sound identical.";
+};
