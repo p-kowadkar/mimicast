@@ -109,6 +109,28 @@ class CastTest(unittest.TestCase):
         for text in ("[door opens] Hello.", "[MUSIC]", "12:30", ">> Hello", "Nothing here."):
             self.assertEqual(label(text), "")
 
+    def test_sound_directions_do_not_create_people_or_hide_original_labels(self):
+        body = script("Panting: Wait!", "[PANTING] Here.", ">> Gasping：Go!", "Ling: OK.",
+                      original=["（アキ）待って", "", "", ""])
+        view = self.casts.begin(body, self.trace)
+        self.assertEqual([p["name"] for p in view["characters"] if p["lines"]], ["Unlabelled", "アキ", "Ling"])
+        self.assertEqual([p[0] for p in view["lines"].values()], ["1", "0", "0", "2"])
+        self.assertEqual(label("PANTING: Catch up."), "")
+        self.assertEqual(label("[Panting]"), "")
+
+    def test_only_refresh_an_untouched_cast_with_a_stale_sound_label(self):
+        body = script("Panting: Wait!")
+        with patch("local_cast.label", return_value="Panting"):
+            self.casts.begin(body, self.trace)
+            stale = self.casts.saved("episode")
+        fresh = self.casts.begin(body, self.trace)
+        self.assertEqual(fresh["lines"]["0"][0], "0")
+        self.assertNotIn("Panting", [p["name"] for p in fresh["characters"]])
+        self.casts.store(self.casts.path("episode"), stale)
+        changed = self.casts.edit({"video": "episode", "who": "u1", "line": 0})
+        self.assertEqual(self.casts.begin(body, self.trace), changed)
+        self.assertEqual(changed["lines"]["0"][0], "u1")
+
     def test_manual_changes_survive_restart_but_not_a_different_script(self):
         body = script("One.", "Two.", "Three.")
         view = self.casts.begin(body, self.trace)

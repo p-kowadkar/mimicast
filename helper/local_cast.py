@@ -8,6 +8,11 @@ import casting
 from cast_store import CastFiles
 from speech import SpeechError
 
+SOUND_LABELS = {
+    "music", "applause", "laughter", "sighs", "laughs", "gasps", "screams",
+    "panting", "gasping", "sighing", "laughing", "screaming", "sobbing", "coughing",
+}
+
 
 def label(text):
     text = re.sub(r"^(?:(?:>>|[-–])\s*)?", "", text.strip())
@@ -16,7 +21,7 @@ def label(text):
         return ""
     name = " ".join(match[1].split())
     if (not re.fullmatch(r"[^\W\d_][\w .’'-]*", name) or len(name.split()) > 3
-            or name.casefold() in {"music", "applause", "laughter", "sighs", "laughs", "gasps", "screams"}):
+            or name.casefold() in SOUND_LABELS):
         return ""
     # Avoid treating stage directions like [door opens] as names.
     return name if name.isupper() or name.istitle() or name.lower() == name.upper() else ""
@@ -58,6 +63,9 @@ class LocalCasts(CastFiles):
             self.speech.require(self.config()["local_voice"])
             cast = self.saved(video)
             hit = bool(cast and cast["mark"] == mark)
+            # Only discard a cached guess if we know the viewer never edited this cast.
+            if hit and cast.get("edited") is False:
+                hit = not any(name.casefold() in SOUND_LABELS for name in cast["names"].values())
             if not hit:
                 # The active file stays compatible with 0.3.0. Older casts have no
                 # edit flag, so any of them could contain a manual line assignment.
