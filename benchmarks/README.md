@@ -152,6 +152,17 @@ with no misses or extras.
 `diarization_s` excludes separation. None of these retrospective results
 feed the turn matcher or the player.
 
+## Corrections as speaker references
+
+Run `.venv/bin/python references.py` with the same local models. Each of
+three voices reads two reference sentences. The first round provides labels.
+The second round is treated as either unlabelled or corrected by a viewer.
+Only confirmed, completed speech can become an example for later matches.
+Each prediction sees up to 0.75 or 1.5 seconds of a new line. The benchmark
+scores known voices separately from false matches on unseen voices. Reference
+lines do not earn points. The test uses fresh synthetic speech, adds noise
+and saves no voice profiles. This comparison runs outside the extension.
+
 ## Repeatable checks
 
 In another terminal, from `benchmarks/`, with the server running and Node installed,
