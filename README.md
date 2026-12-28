@@ -6,7 +6,7 @@ Watch a captioned YouTube video with an English dub generated on your Mac. Mimic
 
 I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
 
-**Version 0.3.1** reads YouTube’s transcript when the usual captions come back empty. Local also remembers your speaker corrections when you switch caption tracks and switch back.
+**Version 0.4.0** lets you correct a single line in the Cast panel, even when two speakers talk at once. Local uses caption labels and your edits. Automatic speaker recognition is still a separate [experiment](benchmarks/README.md#returning-speakers).
 
 | Checked | How |
 |-|-|
@@ -64,11 +64,14 @@ For the [local timing checks](benchmarks/README.md#first-watch-helper-timing), y
 
 ## Fix the cast
 
-Local uses explicit speaker labels such as `[Mina]` or `JO:` in the dub captions, or a label in a single matching original caption. Lines without a clear label share the **Unlabelled** voice. If the captions don't identify anyone, assign a line to **Speaker 2** to start separating them. Local voices use neutral delivery.
+Local looks for a speaker label such as `[Mina]` or `JO:` in the dub captions or in one matching original caption. Lines marked **No speaker yet** share a voice until you assign them. Local voices use neutral delivery.
 
-- **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. Rewind to before the line to hear the correction.
-- **Wrong voice for a character:** open **Cast** in the panel and pick another. A line already playing finishes in its original voice. Upcoming and replayed lines use the new voice.
-- **Cast again** keeps local corrections for the same video and exact caption tracks. If you switch to a transcript with different line breaks, it gets its own cast. Switch back to the original tracks to recover your edits. Sarvam keeps the series voices and reconsiders corrected lines.
+1. Open **Cast** while the dub plays. The heading changes to **Now** during a line.
+2. Click a speaker’s name to give them the current line, or press **Option** (**Alt** on Windows) and their number. Choose **Speaker 2 (new)** or another empty slot to add someone.
+3. If two lines appear together, click the one you want first. This holds it for up to 20 seconds after it ends. Click it again to release it or pick a speaker to finish the correction.
+4. Rewind to hear the change. A line already playing finishes in the original voice. To change a character’s voice across all their lines, use the menu beside their name.
+
+**Cast again** keeps Local corrections for the same video and exact caption tracks. A transcript with different line breaks gets its own cast. Switching back restores your edits. With Sarvam, casting again can reassign corrected lines and use credit.
 
 When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
 
