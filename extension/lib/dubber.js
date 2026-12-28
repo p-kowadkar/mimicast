@@ -2,7 +2,8 @@
 //
 //   video    an HTMLVideoElement (or anything shaped like one)
 //   context  an AudioContext
-//   getClip  async (line) => ({ samples, rate })  mono sound for one line, or throws
+//   getClip  async (line, stamp, signal) => ({ samples, rate, saved })  mono sound for one line, or throws.
+//            `signal` aborts when the line isn't needed any more. `saved` is false when it had to be made.
 //   lines    { index, start, end, text, who, mood }; who and mood are optional and go back to getClip
 //   original the original-language lines { start, end }, to know when the actors are talking
 //   keep     { start, end } moments where the original must be heard, like a scream
@@ -13,8 +14,10 @@
   const Sound = typeof module !== "undefined" ? require("./audio.js") : root.MimicastAudio;
 
   const DEFAULTS = {
-    ahead: 60,        // seconds of video to keep voiced in advance
+    ahead: 60,        // the most seconds of video to keep voiced in advance
+    near: 15,         // the usual, in real seconds. A viewer who leaves wastes whatever was voiced beyond that
     parallel: 4,      // clips asked for at once
+    alone: 0,         // a line due within this many seconds isn't slowed down by later ones
     lead: 1.5,        // seconds before a line that its sound is booked with the audio clock
     grace: 0.2,       // a clip that arrives this late can still start; later than that, keep the original
     under: 0,         // how much of the original is left under a line, 0 to 1
@@ -88,7 +91,9 @@
       this.waiting = new Set();  // lines within booking range, each with its own deadline
       this.joining = true;       // true right after a start, pause or jump
       this.running = false;
-      this.loading = 0;
+      this.loading = new Map();  // unit -> its request that's still on the way
+      this.recent = [];          // seconds each of the last few new clips took to make
+      this.moved = false;        // true after a jump, until requests for the old place are called off
       this.started = new Map();  // line -> how late it began, in milliseconds
       this.cut = new Set();
       this.missed = new Set();
@@ -115,6 +120,7 @@
         this.trace?.stop(this.units, this.seen, this.set.grace);
       }
       this.running = false;
+      for (const unit of this.loading.keys()) this.drop(unit);
       this.clear();
       for (const name of ["seeking", "emptied"]) this.video.removeEventListener(name, this.jumped);
       this.release();
@@ -129,6 +135,7 @@
     }
 
     jumped() {
+      this.moved = true;
       this.noteStarts();
       this.trace?.jump(this.units, this.seen, this.set.grace);
     }
@@ -165,9 +172,9 @@
         this.release();
         return;
       }
-      this.fill();
       const { video, context } = this;
       if (video.paused || video.seeking || video.ended || video.readyState < 3 || context.state !== "running") {
+        this.fill();
         if (this.booked.size) this.restart();
         this.release();
         return;
@@ -175,6 +182,7 @@
       this.seen = video.currentTime;
       this.check();
       this.book();
+      this.fill(); // after booking, so nothing is voiced for a line that's already half over
       this.duck();
     }
 
@@ -182,32 +190,67 @@
       return this.context.outputLatency || this.context.baseLatency || 0;
     }
 
+    // How far ahead to voice, in seconds of video: further when speech takes longer to make. A run of saved
+    // clips doesn't extend it, or a replay would pay for lines past the point where the last watch ended.
+    reach() {
+      const { ahead, near } = this.set;
+      const slowest = Math.max(0, ...this.recent);
+      return Math.min(ahead, Math.max(near, slowest * 8) * Math.max(1, this.video.playbackRate));
+    }
+
+    // Calls off a request. If its clip comes anyway it's kept, because a rewind can still use it.
+    drop(unit) {
+      const request = this.loading.get(unit);
+      this.loading.delete(unit);
+      request.stop.abort();
+    }
+
+    // Requests nobody is waiting for: lines that went by, and after a jump everything outside the new place.
+    prune(now, reach) {
+      const from = this.moved && this.units[this.firstFrom(now)]?.start;
+      for (const unit of this.loading.keys()) {
+        const elsewhere = this.moved && !(unit.start >= from && unit.start <= now + reach);
+        const over = !this.joining && unit.start < now - this.set.grace && !this.waiting.has(unit);
+        if (elsewhere || over) this.drop(unit);
+      }
+      this.moved = false;
+    }
+
+    // The start of the first line on its way that's due soon, or Infinity.
+    pressing(now) {
+      const soon = [...this.loading.keys()].map((unit) => unit.start).filter((start) => (start - now) / this.video.playbackRate < this.set.alone);
+      return Math.min(Infinity, ...soon);
+    }
+
     fill() {
       const now = this.video.currentTime;
       const clock = Date.now();
+      const reach = this.reach();
+      this.prune(now, reach);
       // Lines well behind are dropped from memory. The helper still has them on disk.
       for (const [unit, clip] of this.clips) {
         if (clip.state === "ready" && !this.booked.has(unit) && (unit.start < now - 120 || unit.start > now + this.set.ahead * 3)) this.clips.delete(unit);
       }
-      for (let i = this.firstFrom(now); i < this.units.length && this.loading < this.set.parallel; i++) {
+      for (let i = this.firstFrom(now); i < this.units.length && this.loading.size < this.set.parallel; i++) {
         const unit = this.units[i];
-        if (unit.start > now + this.set.ahead) break;
+        if (unit.start > now + reach || unit.start > this.pressing(now) + 1) break;
         // A correction to a line already spoken only needs fresh audio on replay.
         if (!this.joining && (i < this.next || this.passed.has(unit)) && !this.waiting.has(unit)) continue;
         const clip = this.clips.get(unit);
-        if (clip && (clip.state !== "failed" || clip.tries > this.set.retries || clock < clip.after)) continue;
+        if (clip && !clip.stop?.signal.aborted && (clip.state !== "failed" || clip.tries > this.set.retries || clock < clip.after)) continue;
         this.fetch(unit, clip?.tries || 0);
       }
     }
 
     async fetch(unit, tries) {
-      this.loading++;
       const { video, trace } = this;
       const revision = unit.revision;
       const playing = () => !video.paused && !video.seeking && !video.ended;
       let stamp;
-      const mine = { state: "loading", tries };
+      const mine = { state: "loading", tries, stop: new AbortController() };
+      const { signal } = mine.stop;
       this.clips.set(unit, mine);
+      this.loading.set(unit, mine);
       const put = (clip) => { if (this.clips.get(unit) !== mine) return false; this.clips.set(unit, clip); return true; }; // unless it was corrected meanwhile
       try {
         const clips = [];
@@ -216,7 +259,9 @@
         for (const piece of unit.pieces || [unit]) {
           const line = unit.pieces ? { ...unit, ...piece } : unit;
           stamp = trace?.dispatch(line, { media: video.currentTime, rate: video.playbackRate, playing: playing() });
-          const { samples, rate, saved } = await this.getClip(line, stamp);
+          const asked = Date.now();
+          const { samples, rate, saved } = await this.getClip(line, stamp, signal);
+          if (saved === false) this.recent = [...this.recent.slice(-7), (Date.now() - asked) / 1000];
           const began = trace?.now();
           const clean = Sound.trim(samples, rate);
           trim_ms += trace?.now() - began;
@@ -226,8 +271,9 @@
             if (unit.pieces) trace?.generated(stamp, piece.text.length);
           }
           clips.push({ samples: clean, rate, saved });
-          if (unit.pieces && (this.clips.get(unit) !== mine || !this.running)) {
-            trace?.ended("discarded", stamp, this.running ? "corrected" : "stopped");
+          if (unit.pieces && (this.clips.get(unit) !== mine || !this.running || signal.aborted)) {
+            if (this.clips.get(unit) === mine) this.clips.delete(unit);
+            trace?.ended("discarded", stamp, !this.running ? "stopped" : signal.aborted ? "not_needed" : "corrected");
             return;
           }
         }
@@ -238,11 +284,15 @@
           chars: made, trim_ms, length_ms: (samples.length / rate) * 1000 });
         if (!kept || !this.running) trace?.ended("discarded", stamp, kept ? "stopped" : "corrected");
       } catch (problem) {
-        trace?.ended("failed", stamp);
+        trace?.ended(signal.aborted ? "cancelled" : "failed", stamp);
+        if (signal.aborted) {
+          if (this.clips.get(unit) === mine) this.clips.delete(unit);
+          return;
+        }
         const kept = put({ state: "failed", tries: tries + 1, after: Date.now() + 2000 * 2 ** tries });
         if (kept && this.running) this.onProblem(problem, unit);
       } finally {
-        this.loading--;
+        if (this.loading.get(unit) === mine) this.loading.delete(unit);
       }
     }
 
@@ -278,6 +328,7 @@
       for (const unit of old.values()) {
         if (kept.has(unit)) continue;
         this.clips.delete(unit); // a reply still on its way finds nothing to fill
+        if (this.loading.has(unit)) this.drop(unit);
         this.waiting.delete(unit);
         if (this.booked.has(unit) && !this.booked.get(unit).checked) this.cancel(unit);
       }

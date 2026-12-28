@@ -91,6 +91,7 @@ class StandIn {
     const said = request.method === "GET" ? url.searchParams.get("provider") : body.provider;
     const asked = { path: url.pathname, method: request.method, provider: said, active: this.provider, body };
     this.asked.push(asked);
+    reply.on("close", () => { asked.hungUp = !reply.writableFinished; }); // the extension called it off
     const send = (status, data, type = "application/json", extra = {}) => {
       asked.status = status;
       reply.writeHead(status, { "Content-Type": type, ...extra });

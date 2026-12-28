@@ -36,7 +36,7 @@ function background(stored, port) {
     storage: { local: { get: async () => stored, setAccessLevel() {} } },
     runtime: { id: "me", onMessage: { addListener: (f) => { listener = f; } } },
   };
-  const world = vm.createContext({ chrome, fetch: toPort(port), btoa, Uint8Array, String, JSON, console, performance });
+  const world = vm.createContext({ chrome, fetch: toPort(port), btoa, Uint8Array, String, JSON, Map, AbortController, console, performance });
   world.importScripts = (name) => vm.runInContext(read(name), world);
   vm.runInContext(read("background.js"), world);
   return (message) => new Promise((done) => {
@@ -45,8 +45,9 @@ function background(stored, port) {
 }
 
 // YouTube's transcript panel, in its newer or older layout, with made-up rows: { time: "1:02", text, ms }.
-// `data` is whether the panel's reply can be read, `late` how many rows only show up after scrolling.
-function addTranscript(window, { layout = "new", open = false, data = true, rows, late = 0, video = "kosys", language = "", button = true }, ask) {
+// `data` is whether the panel's reply can be read, `late` how many rows only show up after scrolling,
+// `wait` how long after its rows the data comes.
+function addTranscript(window, { layout = "new", open = false, data = true, rows, late = 0, wait: dataWait = 0, video = "kosys", language = "", button = true }, ask) {
   const { document } = window;
   const make = (parent, tag, className = "", text = "") => {
     const node = parent.appendChild(document.createElement(tag));
@@ -93,7 +94,7 @@ function addTranscript(window, { layout = "new", open = false, data = true, rows
   shelf.open = () => {
     show(true);
     setTimeout(() => {
-      if (shelf.data) ask(layout === "new" ? "/youtubei/v1/get_panel" : "/youtubei/v1/get_transcript", shelf.reply());
+      if (shelf.data) setTimeout(() => ask(layout === "new" ? "/youtubei/v1/get_panel" : "/youtubei/v1/get_transcript", shelf.reply()), dataWait);
       shelf.fill();
     }, 80);
   };
@@ -103,17 +104,24 @@ function addTranscript(window, { layout = "new", open = false, data = true, rows
   return shelf;
 }
 
-function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, stored = { token }, cast = true, transcript = null, detect = null } = {}) {
+// `stuck` lists the caption requests, counted from 1, that never get a reply.
+// `slow` is how long each caption reply takes.
+// `empty` is whether caption replies come back with nothing in them, or how many do before a real one.
+function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, slow = 0, stuck = [], stored = { token }, cast = true, transcript = null, detect = null } = {}) {
   const dom = new JSDOM('<!doctype html><body><div id="movie_player"><video></video></div></body>', {
     url: `https://www.youtube.com/watch?v=${video}`, runScripts: "outside-only", pretendToBeVisual: true,
   });
   const { window } = dom;
   let panel_reply = "";
+  let replies = 0;
   // What the page had before any script ran.
   window.fetch = async (address) => ({ clone: () => ({ text: async () => {
+    if (address.includes("timedtext") && stuck.includes(++replies)) await new Promise(() => {});
+    if (slow && address.includes("timedtext")) await wait(slow);
     const url = new URL(address, "https://www.youtube.com");
     if (url.pathname.startsWith("/youtubei/")) return panel_reply;
-    return empty ? "" : REPLIES[url.searchParams.get("lang")];
+    if (typeof empty === "number" ? empty-- > 0 : empty) return "";
+    return REPLIES[url.searchParams.get("lang")];
   } }) });
   window.eval(read("page.js"));
 

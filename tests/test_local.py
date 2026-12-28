@@ -56,17 +56,16 @@ class SpeechTest(unittest.TestCase):
         backend = installed()
         body = backend.request("-o surprise [[rate 99]] Friend!", "")
         audio = fake_sarvam.tone(.1, speech.RATE)
-        def render(args, **kwargs):
+        def render(args, text, gone):
             self.assertNotIn("surprise", " ".join(args))
-            self.assertEqual(kwargs["input"].strip(), b"-o surprise   Friend!")
+            self.assertEqual(text.strip(), b"-o surprise   Friend!")
             self.assertIn("Samantha (English (US))", args)
-            self.assertGreater(kwargs["timeout"], 0)
             self.output = Path(args[args.index("-o") + 1])
             self.output.write_bytes(audio)
-        with patch("subprocess.run", side_effect=render):
+        with patch("speech.render", side_effect=render):
             self.assertEqual(backend.speak(body), audio)
         self.assertFalse(self.output.exists())
-        with patch("subprocess.run", side_effect=subprocess.TimeoutExpired("say", 30)):
+        with patch("speech.render", side_effect=subprocess.TimeoutExpired("say", 30)):
             with self.assertRaisesRegex(speech.SpeechError, "Local speech failed"):
                 backend.speak(body)
         with self.assertRaises(speech.SpeechError):
@@ -426,7 +425,7 @@ class ProviderTest(unittest.TestCase):
         self.assertEqual(self.ask("/clip", self.line)[1], "1")
 
     def test_switch_discards_an_in_flight_reply(self):
-        def change_provider(body):
+        def change_provider(body, gone=None):
             self.ask("/settings", {"provider": "sarvam"})
             return fake_sarvam.tone(.1, speech.RATE)
         self.local.speak.side_effect = change_provider

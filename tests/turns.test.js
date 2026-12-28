@@ -193,7 +193,7 @@ class Voices:
     voices = {"one": {}, "two": {}}
     def require(self, voice): return voice
     def request(self, text, voice): return {"text": text, "speaker": voice, "model": "test", "language_code": "en-US"}
-    def speak(self, body): return fake_sarvam.tone(.35, 16000)
+    def speak(self, body, gone=None): return fake_sarvam.tone(.35, 16000)
     def status(self, default): return {"local_available": True, "local_voices": [{"id": "one", "name": "One"}, {"id": "two", "name": "Two"}]}
 s = helper.make_server(0, "", "parts-test", local=Voices()); print("port", s.server_address[1]); s.serve_forever()`;
   const child = spawn("python3", ["-B", "-c", start], { env: { ...process.env, PYTHONUNBUFFERED: "1", MIMICAST_DATA: data, MIMICAST_CONFIG: path.join(data, "config.json"), MIMICAST_API_URL: "http://127.0.0.1:9" } });
@@ -339,7 +339,7 @@ test("untimed replies ignore a superseded voice even if its audio arrives last",
   assert.deepEqual(requests, ["1", "2", "1", "3"]);
   assert.equal(dubber.clips.has(old), false);
   assert.equal(dubber.clips.get(current).samples.at(-1), .75);
-  assert.equal(dubber.loading, 0);
+  assert.equal(dubber.loading.size, 0);
   assert.equal(trace.summary().cues.stale_starts, 0);
   assert.equal(trace.summary().letters.voiced, 14, "include new speech discarded before playback");
 });

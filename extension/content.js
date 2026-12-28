@@ -26,10 +26,10 @@
   // ---- messages ----------------------------------------------------------------------------
 
   const waiting = new Map();
+  const blanks = new Map(); // caption request -> what to do once YouTube has twice sent nothing for it
   let asked = 0;
 
-  function askPage(type, body, wait) {
-    const id = ++asked;
+  function askPage(type, body, wait, id = ++asked) {
     return new Promise((done) => {
       const timer = setTimeout(() => { waiting.delete(id); done(null); }, wait);
       waiting.set(id, (value) => { clearTimeout(timer); waiting.delete(id); done(value); });
@@ -41,6 +41,7 @@
     const message = event.data;
     if (event.source !== window || message?.from !== "mimicast-page") return;
     if (message.type === "answer") waiting.get(message.id)?.(message.value);
+    if (message.type === "blank") blanks.get(message.id)?.();
     if (message.type === "transcript" && message.video === show.video) show.transcript = message.text;
   });
 
@@ -78,25 +79,36 @@
         ? `No ${languageName(language.split("-")[0])} captions here, only ${others}. Translating comes later.`
         : "This video has no captions, so there's nothing to dub. You can load a caption file instead.");
     }
-    if (track) {
-      const reply = await askPage("load", { video: mine.video, track }, 60000);
-      const lines = parse(reply?.text);
-      if (lines.length) {
-        mine.lines = lines;
-        mine.source = `${languageName(track.languageCode)}${track.kind === "asr" ? ", automatic" : ""}`;
-        mine.hearing = readOriginal(mine, tracks, track);
-        return;
-      }
-    }
-    if (show !== mine) return;
-    const lines = await readTranscript(mine, language, tracks);
-    if (show !== mine) return;
-    if (lines.length) {
+    const exact = (lines) => {
       mine.lines = lines;
-      mine.source = "transcript panel";
-      return;
+      mine.source = `${languageName(track.languageCode)}${track.kind === "asr" ? ", automatic" : ""}`;
+      mine.hearing = readOriginal(mine, tracks, track);
+    };
+    const id = ++asked;
+    const never = new Promise(() => {});
+    let captions = Promise.resolve([]);
+    if (track) {
+      const blank = new Promise((done) => { blanks.set(id, done); });
+      captions = askPage("load", { video: mine.video, track }, 60000, id).then((reply) => { blanks.delete(id); return parse(reply?.text); });
+      const lines = await Promise.race([captions, blank]);
+      if (show !== mine) return;
+      if (lines?.length) return exact(lines);
+      mine.trace.stage("captions_blank");
     }
-    throw new Error("YouTube didn't hand over the captions. Reload the page and try again, or load a caption file.");
+    // The transcript has whole seconds only. The page goes on asking for the captions meanwhile, and they win if they come first.
+    const read = await Promise.race([
+      captions.then((lines) => (lines.length ? { exact: lines } : never)),
+      readTranscript(mine, language, tracks).then((lines) => ({ lines }), (problem) => ({ problem })),
+    ]);
+    if (show !== mine) return;
+    const late = read.exact || (read.lines?.length ? [] : await captions);
+    if (show !== mine) return;
+    if (late.length) return exact(late);
+    if (read.problem) throw read.problem;
+    if (!read.lines.length) throw new Error("YouTube didn't hand over the captions. Reload the page and try again, or load a caption file.");
+    window.postMessage({ from: "mimicast", type: "enough", id }, location.origin);
+    mine.lines = read.lines;
+    mine.source = "transcript panel";
   }
 
   // The original-language track: it says when the actors talk, often hints at who, and sometimes names them.
@@ -105,7 +117,7 @@
     const others = tracks.filter((t) => t.languageCode.split("-")[0] !== used.languageCode.split("-")[0]);
     const track = heard ? choose(others, heard) : others.length === 1 ? others[0] : null;
     if (!track) return;
-    const reply = await askPage("load", { video: mine.video, track }, 60000);
+    const reply = await askPage("load", { video: mine.video, track, once: true }, 60000);
     const lines = parse(reply?.text);
     if (!lines.length) return;
     mine.original = { language: languageName(track.languageCode), lines };
@@ -147,11 +159,13 @@
     return page.rows.length && written(page) !== mine.leftover ? { page } : null;
   }
 
+  // The panel's data can come a moment after its first rows. It's whole, so there's no need to scroll on then.
   // Long lists can load as they're scrolled. Rows are told apart by time, text and which repeat they are.
   async function scrollRows(mine) {
     const seen = new Map();
     let box = null;
     let top = 0;
+    let data = [];
     for (let still = 0, end = Date.now() + 20000; still < 4 && show === mine && Date.now() < end;) {
       const { rows, last } = panelRows();
       const before = seen.size;
@@ -169,10 +183,14 @@
       }
       if (box) box.scrollTop = box.scrollHeight; // only the list moves, never the page
       still = seen.size === before ? still + 1 : 0;
-      await pause(250);
+      for (let i = 0; i < 5 && !data.length; i++) {
+        await pause(50);
+        data = parse(mine.transcript);
+      }
+      if (data.length) break;
     }
     if (box && show === mine) box.scrollTop = top;
-    return fromRows([...seen.values()]);
+    return data.length ? data : fromRows([...seen.values()]);
   }
 
   // Null when it's fine, otherwise the name of the language it's in, or "" when that's not known.
@@ -236,7 +254,7 @@
       mine.step = reply.data.step;
       if (Date.now() - start > 240000) reply = { ok: false, error: "It took too long." };
       else {
-        await pause(1200);
+        await pause(Math.min(1200, 200 + (Date.now() - start) / 5)); // a short cast is noticed quickly
         reply = await askHelper({ type: "castState", video: mine.video, provider });
       }
     }
@@ -367,7 +385,9 @@
         video, context, lines: performed(mine), original: mine.original?.lines, blocked: inAd,
         keep: performed(mine).filter((line) => line.mood === "sound"),
         under: Number(slider.value) / 100,
-        getClip: (line, stamp) => getClip(mine, line, stamp),
+        // Mac voices share one engine, so a line that's due gets it to itself. Online ones don't slow each other down.
+        ...(provider === "local" && { parallel: 3, alone: 3 }),
+        getClip: (line, stamp, signal) => getClip(mine, line, stamp, signal),
         trace: mine.trace,
         onProblem: (problem) => { mine.problem = problem.message; },
       });
@@ -381,10 +401,12 @@
     draw();
   }
 
-  async function getClip(mine, line, stamp) {
+  async function getClip(mine, line, stamp, signal) {
     const { trace, provider } = mine;
     const asked = trace.now();
-    const reply = await askHelper({ type: "clip", body: { provider, video: mine.video, line: line.parent ?? line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
+    const ticket = crypto.randomUUID();
+    signal.addEventListener("abort", () => askHelper({ type: "clipCancel", ticket }), { once: true });
+    const reply = await askHelper({ type: "clip", ticket, body: { provider, video: mine.video, line: line.parent ?? line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
     const back = trace.now();
     trace.mark("reply", { ...stamp, round_trip_ms: back - asked, helper_ms: reply?.helper_ms, saved: reply?.saved, status: reply?.status });
     const current = mine.trace === trace && mine.state === "on"; // not a late answer for a dub that has ended
@@ -712,12 +734,13 @@
   function reportText() {
     const now = show.dubber?.report();
     if (!now) return "";
+    const { letters } = show.trace.summary();
     return [
       `Mimicast report for ${show.video}`,
       `Captions: ${show.lines.length} lines (${show.source})${show.original ? `, ${show.original.lines.length} in ${show.original.language}` : ""}`,
       `Spoken: ${now.spoken}. Within 200 ms: ${now.onTime}. Worst: ${now.worst} ms. Cut to fit: ${now.cut}. Not ready: ${now.missed}.`,
       `Voices: ${PROVIDERS[show.provider]}`,
-      `Clips: ${show.made} voiced, ${show.saved} saved.`,
+      `Clips: ${show.made} voiced, ${show.saved} saved. ${letters.voiced} characters voiced, ${letters.never_played} of them not played.`,
       `Browser: ${navigator.userAgent}`,
       `Cast: ${show.cast ? show.cast.characters.map((c) => `${c.name} = ${c.voice} (${c.lines})`).join("; ") : show.castProblem || "none"}`,
       "", "line\tcaption at\tlate by\tnote\twho\tmood\ttext",

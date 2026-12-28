@@ -19,6 +19,8 @@ import json
 import os
 import re
 import secrets
+import select
+import socket
 import sqlite3
 import sys
 import threading
@@ -28,6 +30,7 @@ import urllib.parse
 import urllib.request
 import wave
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from weakref import WeakValueDictionary
@@ -38,7 +41,7 @@ import casting  # noqa: E402
 import turns  # noqa: E402
 from cast_store import CastFiles  # noqa: E402
 from local_cast import LocalCasts  # noqa: E402
-from speech import MacSpeech, SpeechError  # noqa: E402
+from speech import Cancelled, MacSpeech, SpeechError  # noqa: E402
 from timings import Timings  # noqa: E402
 
 VERSION = "0.4.2"
@@ -54,6 +57,8 @@ MAX_TEXT = 1_000
 # What the extension may change. The key and the token are not on this list.
 CLOUD_SETTINGS = ("model", "speaker", "language_code")
 PROVIDERS = ("local", "sarvam")
+# Clips made at once. Mac voices share one engine: past three, each takes longer and no more get done.
+AT_ONCE = {"local": 3, "sarvam": 4}
 
 
 # ---- settings and secrets ----------------------------------------------------------------
@@ -200,12 +205,14 @@ def explain(code, detail):
     return f"{hint}(HTTP {code}) {detail}"
 
 
-def call(path, body, key):
+def call(path, body, key, gone=None):
     request = urllib.request.Request(API + path, json.dumps(body).encode(), {
         "api-subscription-key": key, "Content-Type": "application/json"})
     for attempt in range(3):
         # A cast job or a retry can outlive the session that started it.
         require_provider("sarvam")
+        if gone and gone():
+            raise Cancelled
         try:
             with urllib.request.urlopen(request, timeout=90) as reply:
                 return json.load(reply)
@@ -227,9 +234,9 @@ def call(path, body, key):
             raise SpeechError(502, "Sarvam's reply wasn't readable.") from None
 
 
-def speak(body, key):
+def speak(body, key, gone=None):
     try:
-        audio = base64.b64decode(call("/text-to-speech", body, key)["audios"][0])
+        audio = base64.b64decode(call("/text-to-speech", body, key, gone)["audios"][0])
     except (ValueError, KeyError, IndexError, TypeError):
         raise SpeechError(502, "Sarvam's reply had no audio in it.") from None
     if audio[:4] != b"RIFF":
@@ -289,6 +296,7 @@ class Studio:
         self.local = local
         self.guard = threading.Lock()
         self.busy = WeakValueDictionary()
+        self.slots = {provider: threading.Semaphore(most) for provider, most in AT_ONCE.items()}
         self.pending = 0
         self.made = self.reused = self.chars = 0
 
@@ -302,7 +310,23 @@ class Studio:
                                        "Raise daily_character_limit in helper/config.json to go on.")
             self.pending += chars
 
-    def clip(self, text, video, line, part=None, mood="neutral", trace=None, *, provider):
+    @staticmethod
+    @contextmanager
+    def turn(lock, gone):
+        """Waits for a lock, but only as long as someone still wants the answer."""
+        while not lock.acquire(timeout=0.1):
+            if gone and gone():
+                raise Cancelled
+        try:
+            if gone and gone():
+                raise Cancelled
+            yield
+        finally:
+            lock.release()
+
+    def clip(self, text, video, line, part=None, mood="neutral", trace=None, *, provider, gone=None):
+        """`gone` says whether the viewer has moved on. Speech that hasn't started then never does. A Sarvam
+        call that's already out is charged either way, so it's finished and saved for the next time."""
         config = require_provider(provider)
         local = provider == "local"
         if local:
@@ -315,7 +339,7 @@ class Studio:
             lock = self.busy.setdefault(name, threading.Lock())
         if trace:
             trace.mark("queued")
-        with lock:
+        with self.turn(lock, gone):
             require_provider(provider)
             if trace:
                 trace.mark("acquired")
@@ -324,23 +348,11 @@ class Studio:
             if trace:
                 trace.mark("cache", hit=saved)
             if not saved:
-                if not local:
-                    if not self.key:
-                        raise SpeechError(503, "No Sarvam key. Put it in helper/.env, then restart the helper.")
-                    self.reserve(len(text), config["daily_character_limit"])
-                try:
-                    if trace:
-                        trace.mark("synthesis_start")
-                    audio = self.local.speak(body) if local else speak(body, self.key)
-                    if trace:
-                        trace.mark("synthesis_end", generated_chars=len(text))
-                    self.clips.save(name, body, audio, billable=not local)
-                    if trace:
-                        trace.mark("saved")
-                finally:
-                    if not local:
-                        with self.guard:
-                            self.pending -= len(text)
+                if not local and not self.key:
+                    raise SpeechError(503, "No Sarvam key. Put it in helper/.env, then restart the helper.")
+                # Voice samples for casting have no viewer waiting, and a limit of their own.
+                with self.turn(self.slots[provider], gone) if gone else nullcontext():
+                    audio = self.make(name, body, config, trace, gone, local)
         with self.guard:
             self.reused += saved
             self.made += not saved
@@ -348,6 +360,25 @@ class Studio:
         require_provider(provider)
         self.clips.note_use(video, line, name)
         return audio, saved
+
+    def make(self, name, body, config, trace, gone, local):
+        chars = len(body["text"])
+        if not local:
+            self.reserve(chars, config["daily_character_limit"])
+        try:
+            if trace:
+                trace.mark("synthesis_start")
+            audio = self.local.speak(body, gone) if local else speak(body, self.key, gone)
+            if trace:
+                trace.mark("synthesis_end", generated_chars=chars)
+            self.clips.save(name, body, audio, billable=not local)
+            if trace:
+                trace.mark("saved")
+            return audio
+        finally:
+            if not local:
+                with self.guard:
+                    self.pending -= chars
 
     def status(self):
         config = load_config()
@@ -593,6 +624,12 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def handle(self):
+        try:
+            super().handle()
+        except ConnectionError:
+            pass  # called off between two requests
+
     def answer(self, status, body, kind="application/json", extra=()):
         data = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(status)
@@ -649,14 +686,26 @@ class Handler(BaseHTTPRequestHandler):
                 print(f"  request failed: HTTP {e.status}", flush=True)
             self.close_connection = True
             self.answer(e.status, {"error": str(e)})
+        except Cancelled:
+            if self.trace:
+                self.trace.mark("cancelled")
+            self.close_connection = True
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            self.close_connection = True
         except Exception as e:  # keep serving; one bad line shouldn't end the dub
             if self.trace:
                 self.trace.mark("failed", status=500)
             print(f"  unexpected: {type(e).__name__}", flush=True)
             self.close_connection = True
             self.answer(500, {"error": f"The helper hit an unexpected {type(e).__name__}."})
+
+    def hung_up(self):
+        """Whether the other side closed the connection. The extension does that to a request it no longer needs."""
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            return bool(ready) and not self.connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
 
     def do_OPTIONS(self):
         self.answer(204, b"")
@@ -714,7 +763,7 @@ class Handler(BaseHTTPRequestHandler):
         who, mood = str(body.get("who") or "")[:4], str(body.get("mood") or "neutral")[:20]
         part = casts.part(video[:80], who) if who else None
         audio, saved = self.server.studio.clip(text.strip(), video[:80], line, part, mood, self.trace,
-                                               provider=provider)
+                                               provider=provider, gone=self.hung_up)
         if self.trace.fields:
             self.trace.mark("ready", hit=saved, duration_ms=duration_ms(audio))
         took = "saved" if saved else f"{time.monotonic() - began:.1f}s"

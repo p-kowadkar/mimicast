@@ -9,18 +9,26 @@ function toBase64(bytes) {
   return btoa(text);
 }
 
+const running = new Map(); // ticket -> a clip request that can still be called off
+
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return false;
+  if (message.type === "clipCancel") {
+    running.get(message.ticket)?.abort(); // closes the connection, which is how the helper finds out
+    return false;
+  }
   const asks = {
-    status: ["/status"],
+    status: ["/status", undefined],
     clip: ["/clip", message.body],
     cast: ["/cast", message.body],
-    castState: [`/cast?video=${encodeURIComponent(message.video)}&provider=${encodeURIComponent(message.provider)}`],
+    castState: [`/cast?video=${encodeURIComponent(message.video)}&provider=${encodeURIComponent(message.provider)}`, undefined],
     castEdit: ["/cast/edit", message.body],
   }[message.type];
   if (!asks) return false;
   const began = performance.now();
-  MimicastHelper.call(...asks).then(({ bytes, ...answer }) => {
+  const stop = message.ticket && new AbortController();
+  if (stop) running.set(message.ticket, stop);
+  MimicastHelper.call(...asks, stop?.signal).finally(() => running.delete(message.ticket)).then(({ bytes, ...answer }) => {
     const problem = message.type === "status" && answer.ok && MimicastHelper.problem(answer.data);
     if (problem) answer = { ok: false, status: 0, error: problem };
     const reply = { ...answer, helper_ms: performance.now() - began }; // for the timings, on this script's own clock
