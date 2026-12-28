@@ -1,5 +1,8 @@
 // Turns whatever caption format arrives into one list of lines:
-//   { index, start, end, raw, text }   times in seconds, text = what gets spoken ("" = nothing to say)
+//   { index, start, end, raw, text, parts }   times in seconds, text = what gets spoken ("" = nothing to say)
+// `parts` is only there when the caption itself marks more than one speaker: [{ name, text, start }], in order.
+// `name` can be "", and `start` is only there when the captions time that part. `raw` never changes with any of
+// this: saved casts are recognised by it.
 // Handles YouTube's json3, its XML formats, WebVTT, SRT and the transcript panel's own data.
 (function (root) {
   "use strict";
@@ -16,13 +19,16 @@
 
   const tidy = (text) => text.replace(/[\u200b-\u200f\u2060\ufeff]/g, "").replace(/\s+/g, " ").trim();
 
+  const SOUNDS = "music|applause|laughter|sighs|laughs|gasps|screams|panting|gasping|sighing|laughing|screaming|sobbing|coughing";
+  const SOUND_LABEL = new RegExp(`^(?:(?:>>|[-–—])\\s*)?(?:${SOUNDS})\\s*[:：]\\s*`, "i");
+
   // What a voice should say: no tags, no [door slams], no speaker labels, no music notes.
   function spoken(raw) {
     let text = decode(raw).replace(/<[^>]*>/g, "").replace(/\{\\[^}]*\}/g, "");
     if (/^\s*[♪♫#].*[♪♫#]?\s*$/u.test(text) && /[♪♫]/u.test(text)) return "";
     text = text.replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|【[^】]*】/g, " ").replace(/[♪♫]/gu, " ");
     text = tidy(text)
-      .replace(/^(?:(?:>>|[-–—])\s*)?(?:music|applause|laughter|sighs|laughs|gasps|screams|panting|gasping|sighing|laughing|screaming|sobbing|coughing)\s*[:：]\s*/i, "")
+      .replace(SOUND_LABEL, "")
       .replace(/^(?:>>\s*)?[A-Z][A-Z0-9 .'-]{1,24}:\s+/, "")
       .replace(/(^|[.!?…]\s)[-–—]\s*/g, "$1")
       .replace(/^>>\s*/, "")
@@ -30,11 +36,99 @@
     return /[\p{L}\p{N}]/u.test(text) ? tidy(text) : "";
   }
 
+  // ---- more than one speaker in a caption ----
+  // A missed change leaves one voice for the caption, as before. A wrong one invents a person and can drop
+  // words, so when the marks could mean something else, the caption stays whole.
+
+  // Words before a colon that are headings, not people.
+  const HEADINGS = new Set((`${SOUNDS}|sfx|sound|sounds|silence|note|notes|warning|caution|danger|tip|tips|step|part|chapter|scene|episode|rule|section|figure|page|`
+    + "item|option|question|answer|q|a|example|result|summary|problem|solution|lesson|level|round|score|total|price|cost|ingredients|"
+    + "time|date|place|location|address|phone|email|name|age|title|subject|from|to|re|dear|ps|http|https|who|what|when|where|why|how|which|"
+    + "monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|"
+    + "today|tomorrow|yesterday|tonight|morning|afternoon|evening|night|day|week|month|year|breakfast|lunch|dinner|dessert|"
+    + "first|second|third|finally|next|then|before|after|previously|left|right|pros|cons|good|bad|yes|no|ok|okay|so|well|but|and|or|"
+    + "listen|look|wait|remember|see|think|please|sorry|breaking|update|alert|live|subtitles|captions|translation|written|directed|produced").split("|"));
+
+  // "NAME: words" at the start of a row, or null. `loud` is a name in capitals.
+  function label(row) {
+    const found = row.match(/^(\p{L}[\p{L}\p{M}\p{N} .'’&-]{0,24}?)\s*(?:：|:(?=\s|$|\p{Lo}))\s*(.*)$/u);
+    if (!found) return null;
+    const [, name, rest] = found;
+    const words = name.split(/\s+/);
+    if (words.length > 3 || !words.every((w) => /^[\p{Lu}\p{Lt}\p{Lo}\p{N}&]/u.test(w)) || HEADINGS.has(words[0].toLowerCase())) return null;
+    return { name, rest, loud: name === name.toUpperCase() && name !== name.toLowerCase() };
+  }
+
+  const timed = (seconds) => `\ue000${Math.round(seconds * 1000)}\ue001`; // where in a caption's text a time belongs
+  const timeless = (text) => text.replace(/\ue000\d+\ue001/g, "");
+  const DASH = /^[-–—](?![-–—]|\s*\d)\s*/;
+  const CHEVRONS = /^>>(?!>)\s*/;
+
+  // The caption's text cut where its speaker is marked as changing, or null: [{ name, start, text }].
+  function turns(source) {
+    const voices = [...source.matchAll(/<v(?:\.[^\s>]*)?\s+([^>]+)>/g)];
+    if (voices.length) {
+      const from = [0, ...voices.map((v) => v.index + v[0].length)];
+      const to = [...voices.map((v) => v.index), source.length];
+      const pieces = from.map((at, i) => source.slice(at, to[i]));
+      return pieces.map((piece, i) => ({
+        name: i ? tidy(decode(timeless(voices[i - 1][1]))) : "", text: timeless(piece),
+        start: (piece.match(/^\s*\ue000(\d+)\ue001/) || pieces[i - 1]?.match(/\ue000(\d+)\ue001\s*$/))?.[1],
+      }));
+    }
+
+    const rows = decode(source).replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]*>/g, "").replace(/[\u200b-\u200f\u2060\ufeff]/g, "")
+      .replace(/([.!?…。！？"'”’)\]♪]\s*)((?:\ue000\d+\ue001)?\s*)(?=>>(?!>)\s*(?:\ue000\d+\ue001)?\s*[^\s\d>])/gu, "$1\n$2")
+      .replace(/(\ue000\d+\ue001)(\s*\n\s*)/g, "$2$1")
+      .split("\n").map((row) => {
+        const start = row.match(/^\s*\ue000(\d+)\ue001/)?.[1];
+        const whole = timeless(row).trim();
+        const mark = CHEVRONS.test(whole) ? "chevrons" : DASH.test(whole) ? "dash" : "";
+        const words = mark ? whole.replace(mark === "dash" ? DASH : CHEVRONS, "") : whole;
+        return { start, whole, mark, words, label: label(words) };
+      }).filter((row) => row.whole);
+
+    // Speech ends like speech somewhere, and nobody's turn starts in lower case. Lists do neither.
+    const talk = (some, words) => some.every((row) => !/^\p{Ll}/u.test(words(row))) && rows.some((row) => /[.!?…。！？।؟]["'”’)\]»]*$/u.test(row.whole));
+    const labelled = rows.filter((row) => row.label);
+    const dashed = rows.filter((row) => row.mark === "dash");
+    const byName = labelled.length > 1 && (labelled.every((row) => row.label.loud) || talk(labelled, (row) => row.label.rest));
+    const byDash = dashed.length > 1 && rows[0].mark === "dash" && talk(dashed, (row) => row.words);
+    const found = [];
+    for (const row of rows) {
+      const named = row.label && (byName || row.label.loud) ? row.label : null;
+      const changes = (byName && named) || (byDash && row.mark === "dash") || row.mark === "chevrons";
+      if (changes || !found.length) found.push({ name: named && changes ? named.name : "", start: row.start, text: changes ? (named ? named.rest : row.words) : row.whole });
+      else found.at(-1).text += `\n${row.whole}`;
+    }
+    return found.length > 1 ? found : null;
+  }
+
+  // What gets spoken for one caption, and by how many people if it says so.
+  function speech(cue) {
+    const { start, end, raw, source = raw } = cue;
+    const parts = [];
+    const same = (a, b) => a && a.toLowerCase() === b.toLowerCase();
+    const found = turns(source);
+    if (!found) return { text: spoken(raw) };
+    for (const turn of found) {
+      const part = { name: turn.name, text: spoken(turn.text) };
+      if (!part.text) continue; // only a sound
+      const at = turn.start / 1000;
+      if (at >= start && (at < end || !(end > start))) part.start = at;
+      const last = parts.at(-1);
+      if (last && same(part.name, last.name)) last.text += ` ${part.text}`;
+      else parts.push(part);
+    }
+    const text = parts.map((p, i) => (i < parts.length - 1 && !/\p{P}$/u.test(p.text) ? `${p.text}.` : p.text)).join(" ");
+    return parts.length > 1 ? { text, parts } : { text };
+  }
+
   function finish(cues) {
     const lines = cues
       .filter((c) => Number.isFinite(c.start) && tidy(c.raw))
       .sort((a, b) => a.start - b.start)
-      .map((c, index) => ({ index, start: c.start, end: c.end, raw: tidy(c.raw), text: spoken(c.raw) }));
+      .map((c, index) => ({ index, start: c.start, end: c.end, raw: tidy(c.raw), ...speech(c) }));
     let next; // the first line that starts later, not one that shares this start
     for (let i = lines.length - 1; i >= 0; i--) {
       const line = lines[i];
@@ -47,11 +141,14 @@
   function fromJson3(data) {
     return finish((data.events || [])
       .filter((e) => e.segs && !e.aAppend)
-      .map((e) => ({
-        start: (e.tStartMs || 0) / 1000,
-        end: ((e.tStartMs || 0) + (e.dDurationMs || 0)) / 1000,
-        raw: e.segs.map((s) => s.utf8 || "").join(""),
-      })));
+      .map((e) => {
+        const start = e.tStartMs || 0;
+        const raw = e.segs.map((s) => s.utf8 || "").join("");
+        if (!e.segs.some((s) => Number.isFinite(s.tOffsetMs))) return { start: start / 1000, end: (start + (e.dDurationMs || 0)) / 1000, raw };
+        const offset = (s, i) => s.tOffsetMs ?? (i ? NaN : 0); // the first one leaves out its zero
+        return { start: start / 1000, end: (start + (e.dDurationMs || 0)) / 1000, raw,
+          source: e.segs.map((s, i) => (Number.isFinite(offset(s, i)) ? timed((start + offset(s, i)) / 1000) : "") + (s.utf8 || "")).join("") };
+      }));
   }
 
   const seconds = (time) => String(time).split(":").reduce((total, part) => total * 60 + parseFloat(part), 0);
@@ -93,7 +190,13 @@
     // <p t="ms" d="ms"> is the newer form; <text start="s" dur="s"> the older one.
     for (const [, attrs, body] of text.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/g)) {
       const start = attribute(attrs, "t") / 1000;
-      if (!/(?:^|\s)a="1"/.test(attrs)) cues.push({ start, end: start + (attribute(attrs, "d") || 0) / 1000, raw: body.replace(/<[^>]*>/g, "") });
+      if (/(?:^|\s)a="1"/.test(attrs)) continue;
+      const hasTimes = /<s\b[^>]*\st="/.test(body);
+      const source = body.replace(/<s\b([^>]*)>/g, (tag, a, at) => {
+        const offset = attribute(a, "t");
+        return hasTimes && (offset >= 0 || !at) ? timed(start + (offset || 0) / 1000) : "";
+      });
+      cues.push({ start, end: start + (attribute(attrs, "d") || 0) / 1000, raw: body.replace(/<[^>]*>/g, ""), source });
     }
     if (!cues.length) {
       for (const [, attrs, body] of text.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/g)) {
@@ -112,7 +215,9 @@
       const at = rows.findIndex((row) => row.includes("-->"));
       if (at < 0) continue;
       const [from, to] = rows[at].split("-->");
-      cues.push({ start: clock(from), end: clock(to.trim().split(/\s/)[0]), raw: rows.slice(at + 1).join("\n") });
+      const raw = rows.slice(at + 1).join("\n");
+      const source = raw.replace(/<((?:\d+:)?\d\d:\d\d\.\d{3})>/g, (tag, time) => timed(clock(time))); // WebVTT's times inside a cue
+      cues.push({ start: clock(from), end: clock(to.trim().split(/\s/)[0]), raw, source });
     }
     return finish(cues);
   }
@@ -133,10 +238,11 @@
     }
   }
 
-  // Rows read off the page itself: [{ time: "1:02", text }]. Only accurate to the second.
+  // Rows read off the page itself: [{ time: "1:02", text, rows }]. Only accurate to the second.
+  // `rows` is the same text with the line breaks it's shown with.
   function fromRows(rows) {
-    return finish(rows.map(({ time, text }) => ({
-      start: seconds(time), end: NaN, raw: text,
+    return finish(rows.map(({ time, text, rows: source = text }) => ({
+      start: seconds(time), end: NaN, raw: text, source,
     })));
   }
 
