@@ -185,6 +185,15 @@ test("on the page", { concurrency: true }, async (t) => {
     assert.equal(Object.keys(page.state.track).length, 0, "and has the viewer's caption setting back");
   });
 
+  check("data that comes just after the panel's first rows saves scrolling through them", async (t) => {
+    const page = open(t, { empty: true, transcript: { rows: ROWS, layout: "old", wait: 150, late: 4 } });
+    page.press();
+    await until(() => /8 lines read \(transcript panel\)/.test(page.text()), 5000, page.text());
+    const at = await stages(page);
+    assert.ok(at.captions_ready - at.captions_blank < 900, JSON.stringify(at));
+    assert.equal(page.shelf.scrolled, 0);
+  });
+
   check("one empty reply isn't enough to give up on exact times", async (t) => {
     const page = open(t, { empty: 1, transcript: { rows: ROWS } });
     page.press();

@@ -159,11 +159,13 @@
     return page.rows.length && written(page) !== mine.leftover ? { page } : null;
   }
 
+  // The panel's data can come a moment after its first rows. It's whole, so there's no need to scroll on then.
   // Long lists can load as they're scrolled. Rows are told apart by time, text and which repeat they are.
   async function scrollRows(mine) {
     const seen = new Map();
     let box = null;
     let top = 0;
+    let data = [];
     for (let still = 0, end = Date.now() + 20000; still < 4 && show === mine && Date.now() < end;) {
       const { rows, last } = panelRows();
       const before = seen.size;
@@ -181,10 +183,14 @@
       }
       if (box) box.scrollTop = box.scrollHeight; // only the list moves, never the page
       still = seen.size === before ? still + 1 : 0;
-      await pause(250);
+      for (let i = 0; i < 5 && !data.length; i++) {
+        await pause(50);
+        data = parse(mine.transcript);
+      }
+      if (data.length) break;
     }
     if (box && show === mine) box.scrollTop = top;
-    return fromRows([...seen.values()]);
+    return data.length ? data : fromRows([...seen.values()]);
   }
 
   // Null when it's fine, otherwise the name of the language it's in, or "" when that's not known.

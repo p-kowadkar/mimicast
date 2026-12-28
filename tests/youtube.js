@@ -45,8 +45,9 @@ function background(stored, port) {
 }
 
 // YouTube's transcript panel, in its newer or older layout, with made-up rows: { time: "1:02", text, ms }.
-// `data` is whether the panel's reply can be read, `late` how many rows only show up after scrolling.
-function addTranscript(window, { layout = "new", open = false, data = true, rows, late = 0, video = "kosys", language = "", button = true }, ask) {
+// `data` is whether the panel's reply can be read, `late` how many rows only show up after scrolling,
+// `wait` how long after its rows the data comes.
+function addTranscript(window, { layout = "new", open = false, data = true, rows, late = 0, wait: dataWait = 0, video = "kosys", language = "", button = true }, ask) {
   const { document } = window;
   const make = (parent, tag, className = "", text = "") => {
     const node = parent.appendChild(document.createElement(tag));
@@ -93,7 +94,7 @@ function addTranscript(window, { layout = "new", open = false, data = true, rows
   shelf.open = () => {
     show(true);
     setTimeout(() => {
-      if (shelf.data) ask(layout === "new" ? "/youtubei/v1/get_panel" : "/youtubei/v1/get_transcript", shelf.reply());
+      if (shelf.data) setTimeout(() => ask(layout === "new" ? "/youtubei/v1/get_panel" : "/youtubei/v1/get_transcript", shelf.reply()), dataWait);
       shelf.fill();
     }, 80);
   };
