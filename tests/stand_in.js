@@ -1,6 +1,7 @@
 "use strict";
 // Stands in for the helper, on a free port. It speaks the agreed interface and remembers what it was asked.
-// Casting takes turns between two people. A clip is a tone, about as long as the words would take.
+// Casting takes turns between two people, or with `labels` goes by "NAME: " in the captions like Local does:
+// "0" is for lines without a name, and there's always one empty place to put someone new. A clip is a tone, about as long as the words would take.
 const http = require("node:http");
 
 const LOCAL = [{ id: "mac-samantha-us", name: "Samantha (US)" }, { id: "mac-daniel-gb", name: "Daniel (GB)" }, { id: "mac-rishi-in", name: "Rishi (IN)" }];
@@ -21,7 +22,7 @@ class StandIn {
     Object.assign(this, {
       token: "stand-in-token", provider: "local", key: false, voices: LOCAL, local_voice: LOCAL[0].id, localError: "",
       model: "cloud-model", speaker: "shreya_en_calm", sarvam_language_code: "en-IN",
-      delay: 30, failing: "", old: false, asked: [], casts: new Map(), clips: new Set(),
+      delay: 30, failing: "", old: false, labels: false, editDelays: [], editError: "", asked: [], casts: new Map(), clips: new Set(),
     }, settings);
   }
 
@@ -53,6 +54,10 @@ class StandIn {
   cast(video) {
     const cast = this.casts.get(`${this.provider} ${video}`);
     if (!cast) return { state: "none" };
+    if (this.labels && cast.people.every((p) => Object.values(cast.lines).some(([who]) => who === p.id))) {
+      const n = cast.people.length;
+      cast.people.push({ id: `u${n}`, name: `Speaker ${n + 1}`, voice: LOCAL[n % 3].id });
+    }
     if (Date.now() < cast.ready) return { state: "working", step: "Working out who speaks" };
     const lines = Object.values(cast.lines).filter(([, mood]) => mood !== "sound");
     return { state: "done", series: "The Show", rupees: 0, voices: this.provider === "local" ? this.voices : CLOUD, lines: cast.lines,
@@ -62,6 +67,14 @@ class StandIn {
   read(body) {
     const [one, two] = this.provider === "local" ? [LOCAL[0].id, LOCAL[1].id] : [CLOUD[0].id, CLOUD[1].id];
     const place = `${this.provider} ${body.video}`;
+    if (!this.casts.has(place) && this.labels) {
+      const names = body.lines.map((l) => l.text.match(/^([A-Z]+): /)?.[1] || "");
+      const known = [...new Set(names)].sort((a, b) => !!a - !!b);
+      if (!known.includes("")) known.unshift("");
+      const people = known.map((name, i) => ({ id: String(i), name: name || "Unlabelled", voice: LOCAL[i % 3].id }));
+      this.casts.set(place, { ready: 0, people: people.filter((p, i) => names.includes(known[i])),
+        lines: Object.fromEntries(body.lines.map((l, i) => [l.index, [String(known.indexOf(names[i])), "neutral"]])) });
+    }
     if (!this.casts.has(place)) this.casts.set(place, {
       ready: this.provider === "local" ? 0 : Date.now() + 600, // online casting takes a while, local is done at once
       people: [{ id: "1", name: "Akane", voice: one }, { id: "2", name: "Uyagawa", voice: two }, { id: "3", name: "Extra", voice: one }],
@@ -95,9 +108,12 @@ class StandIn {
     if (url.pathname === "/cast") return send(200, request.method === "POST" ? this.read(body) : this.cast(url.searchParams.get("video")));
     if (url.pathname === "/cast/edit") {
       const cast = this.casts.get(`${this.provider} ${body.video}`);
+      if (this.editError) return send(400, { error: this.editError });
       if ("voice" in body) cast.people.find((p) => p.id === body.who).voice = body.voice;
       else cast.lines[body.line][0] = body.who;
-      return send(200, this.cast(body.video));
+      const answer = structuredClone(this.cast(body.video)); // as it was then, however late it arrives
+      await new Promise((done) => setTimeout(done, this.editDelays.shift() || 0));
+      return send(200, answer);
     }
     if (url.pathname !== "/clip") return send(404, { error: "No such page." });
     const { people = [] } = this.casts.get(`${this.provider} ${body.video}`) || {};

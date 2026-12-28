@@ -20,7 +20,7 @@
 
   function fresh(video) {
     return { video, state: "idle", lines: [], source: "", language: "", original: null, hearing: null, title: "", channel: "",
-      provider: "", choice: "", cast: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, leftover: "", trace: null, from: null };
+      provider: "", choice: "", cast: null, edits: new Map(), saving: null, picked: null, step: "", castProblem: "", dubber: null, problem: "", saved: 0, made: 0, transcript: null, leftover: "", trace: null, from: null };
   }
 
   // ---- messages ----------------------------------------------------------------------------
@@ -251,17 +251,39 @@
     });
   }
 
-  async function editCast(change, touched) {
+  // Corrections go to the helper one at a time, in the order they were made, so an older answer can't undo a
+  // newer choice. Changing your mind while one is on its way replaces it. None start during a cast, which could
+  // number the people differently.
+  function editCast(change) {
     const mine = show;
-    const { provider, choice } = mine;
-    const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...change } });
-    if (mine.choice !== choice) return; // an answer about voices no longer in use
-    if (reply.status === 409) return switched(mine);
-    if (!reply.ok) { mine.problem = reply.error; return; }
-    mine.cast = reply.data;
-    for (const unit of mine.dubber?.units || []) [unit.who, unit.mood] = mine.cast.lines[unit.index] || [unit.who, unit.mood];
-    mine.dubber?.recast(touched);
-    drawCast();
+    if (!mine.cast || mine.state === "reading") return;
+    const key = "line" in change ? `line ${change.line}` : `voice ${change.who}`;
+    mine.edits.delete(key);
+    mine.edits.set(key, change);
+    mine.saving ||= saveEdits(mine).finally(() => { mine.saving = null; });
+  }
+
+  async function saveEdits(mine) {
+    const { provider } = mine;
+    let latest = null;
+    while (mine.edits.size) {
+      const [key, change] = mine.edits.entries().next().value;
+      mine.edits.delete(key);
+      const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...change } });
+      if (reply.status === 409) {
+        mine.edits.clear();
+        return switched(mine);
+      }
+      if (reply.ok) latest = reply.data;
+      else mine.problem = `That change wasn't saved: ${reply.error}`;
+    }
+    if (latest) {
+      const voices = (cast) => new Map(cast.characters.map((c) => [c.id, c.voice]));
+      const [before, after] = [voices(mine.cast), voices(latest)];
+      mine.cast = latest;
+      mine.dubber?.assign(performed(mine), (unit) => before.get(unit.who) !== after.get(unit.who));
+    }
+    if (show === mine) drawCast(); // also puts a menu back when its change wasn't saved
   }
 
   // ---- starting and stopping -----------------------------------------------------------------
@@ -272,7 +294,7 @@
       mine.dubber.stop();
       Object.assign(mine, { dubber: null, state: "idle" });
     }
-    mine.problem = SWITCHED;
+    if (mine.state !== "reading") mine.problem = SWITCHED; // a new dub asks for itself
     draw();
   }
 
@@ -300,6 +322,7 @@
     mine.from = position(mine);
     draw();
     try {
+      await mine.saving; // corrections belong to the cast they were made on, so they land before it can change
       const helper = await askHelper({ type: "status" });
       if (!helper.ok) throw new Error(helper.error);
       mine.trace.stage("helper_ready");
@@ -366,6 +389,7 @@
   function end() {
     show.dubber?.stop();
     show.dubber = null;
+    show.picked = null;
     show.state = "idle";
     draw();
   }
@@ -391,8 +415,16 @@
     details { margin-top: 10px; border-top: 1px solid #34363e; padding-top: 8px; }
     summary { cursor: pointer; }
     .cast { max-height: 210px; overflow: auto; margin-top: 6px; }
-    .who { display: grid; grid-template-columns: 18px 1fr 124px; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 6px; font-size: 12px; }
+    .who { display: grid; grid-template-columns: 14px 1fr 98px; align-items: center; gap: 4px; padding: 3px 4px; border-radius: 6px; font-size: 12px; }
     .who.now { background: #34363e; }
+    .cast button { font-size: 12px; padding: 3px 4px; border-radius: 6px; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cast button:hover, .on button:hover { background: #3d4049; }
+    .new { font-style: italic; color: #c9c6be; }
+    .on { margin-top: 6px; }
+    .on button { display: block; width: 100%; font-size: 12px; padding: 4px 8px; margin-top: 4px; text-align: left; border-left: 3px solid transparent; }
+    .on button[aria-pressed=true] { border-left-color: #f0b429; }
+    .on span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .on span + span { color: #c9c6be; }
     .who span:first-child { color: #f0b429; }
     .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     select { font: inherit; width: 100%; padding: 3px; border-radius: 6px; border: 0; background: #2b2d34; color: inherit; }
@@ -414,8 +446,9 @@
   problem.setAttribute("role", "status");
   const cast = make("details", box);
   const castTitle = make("summary", cast);
+  const nowOn = make("div", cast, { className: "on" });
   const castList = make("div", cast, { className: "cast" });
-  const castHint = make("p", cast, { textContent: `Wrong speaker? Press ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} and a number while the line plays.` });
+  const castHint = make("p", cast, { textContent: `Wrong speaker? Click who says it, or press ${/Mac/.test(navigator.platform) ? "Option" : "Alt"} and a number. Click a line first to hold on to it.` });
   const castAgain = make("button", cast, { type: "button", textContent: "Cast again" });
   castAgain.style.marginTop = "8px";
   castAgain.addEventListener("click", () => { end(); begin(null, true); });
@@ -447,12 +480,35 @@
   window.addEventListener("keydown", (event) => {
     const digit = event.altKey && !event.ctrlKey && !event.metaKey && event.code.match(/^Digit([1-9])$/)?.[1];
     const person = digit && show.dubber && show.cast?.characters[digit - 1];
-    const line = person && show.dubber.current();
-    if (!line) return;
+    if (!person || !target()) return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    editCast({ line: line.index, who: person.id }, (unit) => unit.index === line.index);
+    giveLine(person.id);
   }, true);
+
+  // ---- which line a correction is for ----
+
+  const HELD = 20; // seconds of video a line stays held after it ends
+
+  // The line the viewer clicked, while it's still near, or null.
+  function held() {
+    const line = show.picked !== null && show.dubber?.lines.find((l) => l.index === show.picked);
+    const now = element()?.currentTime;
+    if (line && now > line.start - 2 && now < Math.max(line.end, line.start + 2) + HELD) return line;
+    show.picked = null;
+    return null;
+  }
+  const target = () => held() || show.dubber?.current() || null;
+
+  // `line` is what was on when the mouse went down, because the next one can begin before it comes up.
+  function giveLine(who, line = target()) {
+    if (!line || !show.dubber) return;
+    show.picked = null;
+    if (show.dubber.lines.find((l) => l.index === line.index)?.who !== who || show.edits.has(`line ${line.index}`) || show.saving) editCast({ line: line.index, who });
+    drawNow();
+  }
+  let grabbed = null;
+  castList.addEventListener("pointerdown", () => { grabbed = { on: show.dubber, line: target() }; });
 
   copy.addEventListener("click", async () => {
     await navigator.clipboard.writeText(reportText()).catch(() => {});
@@ -507,27 +563,83 @@
     menu.value = chosen || "";
   }
 
-  function drawCast() {
-    cast.hidden = !show.cast && !show.castProblem;
-    castTitle.textContent = show.cast ? `Cast: ${show.cast.characters.filter((c) => c.lines).length} voices` : "Cast";
-    castList.replaceChildren();
-    for (const [i, person] of (show.cast?.characters || []).entries()) {
-      const row = make("div", castList, { className: "who" });
-      row.dataset.who = person.id;
-      make("span", row, { textContent: i < 9 ? i + 1 : "" });
-      make("span", row, { textContent: `${person.name} (${person.lines})`, title: `${person.name}, ${person.lines} lines` });
-      const voice = make("select", row, { title: `${person.name}'s voice` });
-      listVoices(voice, show.cast.voices, person.voice);
-      voice.addEventListener("change", () => editCast({ who: person.id, voice: voice.value }, (unit) => unit.who === person.id));
-    }
+  // On Local, "0" is the helper's place for lines whose captions don't say who speaks.
+  const unassigned = (id) => show.provider === "local" && id === "0";
+  function nameOf(id) {
+    if (unassigned(id)) return "No speaker yet";
+    return show.cast.characters.find((c) => c.id === id)?.name || "?";
   }
 
+  // Redrawing replaces the buttons, so the keyboard goes back to the one it was on.
+  function redraw(parent, work) {
+    const at = shade.activeElement;
+    const spot = at && parent.contains(at) && at.dataset.spot;
+    work();
+    if (spot) [...parent.querySelectorAll("[data-spot]")].find((node) => node.dataset.spot === spot)?.focus({ preventScroll: true });
+  }
+
+  function drawCast() {
+    drawn = show.cast || show.castProblem || show;
+    cast.hidden = !show.cast && !show.castProblem;
+    redraw(castList, () => {
+      castList.replaceChildren();
+      for (const [i, person] of (show.cast?.characters || []).entries()) {
+        const row = make("div", castList, { className: "who" });
+        row.dataset.who = person.id;
+        make("span", row, { textContent: i < 9 ? i + 1 : "" });
+        const name = nameOf(person.id);
+        const says = make("button", row, { type: "button", textContent: `${name} (${person.lines || "new"})`, title: `${name}, ${person.lines} lines. Click to give them the line above.` });
+        if (unassigned(person.id) || !person.lines) says.className = "new";
+        says.dataset.spot = `says ${person.id}`;
+        says.addEventListener("click", (event) => { giveLine(person.id, event.detail && grabbed?.on === show.dubber ? grabbed.line : undefined); grabbed = null; }); // no detail: it was the keyboard
+        const voice = make("select", row, { title: unassigned(person.id) ? "Voice for lines without a speaker" : `${name}'s voice` });
+        voice.dataset.spot = `voice ${person.id}`;
+        listVoices(voice, show.cast.voices, person.voice);
+        voice.addEventListener("change", () => editCast({ who: person.id, voice: voice.value }));
+      }
+    });
+    shown = null;
+    drawNow();
+  }
+
+  function castSummary() {
+    if (!show.cast) return "Cast";
+    const people = show.cast.characters.filter((c) => c.lines);
+    const loose = people.find((c) => unassigned(c.id))?.lines;
+    return loose ? `Cast: ${people.length - 1} known, ${loose} lines without a speaker` : `Cast: ${people.length} voices`;
+  }
+
+  // The lines on now, one button each. Runs often, so it only touches the page when something changed.
   let drawn = null;
+  let shown = null;
   function drawNow() {
-    if (drawn !== (show.cast || show.castProblem || show)) { drawn = show.cast || show.castProblem || show; drawCast(); }
-    const line = show.dubber?.current();
-    for (const row of castList.children) row.className = row.dataset.who === line?.who ? "who now" : "who";
-    if (show.cast && line) castTitle.textContent = `Now: ${show.cast.characters.find((c) => c.id === line.who)?.name || "?"}, ${line.mood}`;
+    if (drawn !== (show.cast || show.castProblem || show)) return drawCast();
+    const chosen = show.cast && target();
+    const hold = chosen && held();
+    const lines = show.cast ? show.dubber?.speaking() || [] : [];
+    if (hold && !lines.some((l) => l.index === hold.index)) lines.unshift(hold);
+    const key = JSON.stringify([lines.map((l) => [l.index, l.who, l.mood]), chosen?.index, !!hold, !!show.dubber]);
+    if (key === shown) return;
+    shown = key;
+    for (const row of castList.children) {
+      row.className = lines.some((l) => l.who === row.dataset.who) ? "who now" : "who";
+      row.querySelector("button").setAttribute("aria-pressed", String(chosen?.who === row.dataset.who));
+    }
+    redraw(nowOn, () => {
+      nowOn.replaceChildren();
+      for (const line of lines) {
+        const holding = hold?.index === line.index;
+        const button = make("button", nowOn, { type: "button", title: holding ? "Click to let go of this line" : "Click to hold on to this line" });
+        button.dataset.spot = button.dataset.line = line.index;
+        button.setAttribute("aria-pressed", String(line.index === chosen?.index));
+        make("span", button, { textContent: `${holding ? "Held: " : ""}${nameOf(line.who)}` });
+        make("span", button, { textContent: line.text });
+        button.addEventListener("click", () => { show.picked = holding ? null : line.index; drawNow(); });
+      }
+      if (!lines.length && show.dubber && show.cast) make("p", nowOn, { textContent: "No line right now." });
+    });
+    const names = [...new Set(lines.map((l) => nameOf(l.who)))].join(" + ");
+    castTitle.textContent = !lines.length ? castSummary() : `Now: ${names}${show.provider === "sarvam" ? `, ${chosen.mood}` : ""}`; // Local has no moods
   }
 
   function reportText() {
@@ -563,6 +675,6 @@
   document.addEventListener("yt-navigate-finish", followPage);
   followPage();
   draw();
-  setInterval(() => { followPage(); show.dubber?.tick(); }, 50);
+  setInterval(() => { followPage(); show.dubber?.tick(); drawNow(); }, 50);
   setInterval(draw, 500);
 })();

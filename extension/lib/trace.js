@@ -42,6 +42,7 @@
       this.counts = { requests: 0, bookings: 0, cut: 0, stale_starts: 0, superseded_in_flight: 0, merged_speakers: 0 };
       this.late = [];
       this.leads = [];
+      this.latest = new Map();   // cue -> its newest revision, once it's been corrected
       this.attempts = new Map(); // cue and revision -> requests so far
       this.voiced = new Map();   // cue and revision -> letters newly voiced and not yet played
       this.letters = { voiced: 0, played: 0 };
@@ -134,7 +135,7 @@
 
     // `late` is in real milliseconds, or null when it wasn't measured.
     heard(unit, note, state, late) {
-      const stale = note.generation !== this.generation || note.revision !== (unit.revision || 0);
+      const stale = note.generation !== this.generation || note.revision !== (this.latest.get(String(unit.index)) ?? (unit.revision || 0));
       if (stale) this.counts.stale_starts++;
       const name = `${unit.index}/${note.revision}`;
       if (this.voiced.has(name)) { this.letters.played += this.voiced.get(name); this.voiced.delete(name); }
@@ -181,6 +182,7 @@
     }
 
     corrected(unit) {
+      this.latest.set(String(unit.index), unit.revision);
       this.mark("corrected", { ...this.ids(unit) });
     }
 

@@ -32,7 +32,7 @@ function stage({ lines, seconds = 1, delay = 0, ...settings }) {
       return sound;
     },
   };
-  const asks = [];
+  const asks = [], said = [];
   let ad = false;
   const problems = [];
   const dubber = new Dubber({
@@ -40,10 +40,12 @@ function stage({ lines, seconds = 1, delay = 0, ...settings }) {
     lines: lines.map(([start, text, who], index) => ({ index, start, end: start + 1, text: text ?? `line ${index}`, who })),
     getClip: async (line) => {
       asks.push(line.index);
+      const words = `${line.who}: ${line.text}`;
       const ready = clock.now + (typeof delay === "function" ? delay(line) : delay);
       for (let i = 0; clock.now < ready && i < 5000; i++) await settle();
       const length = typeof seconds === "function" ? seconds(line) : seconds;
       if (length === null) throw new Error("no clip");
+      said.push(words);
       return { samples: Float32Array.from({ length: length * RATE }, (_, i) => 0.3 * Math.sin(i / 4)), rate: RATE };
     },
     ...settings,
@@ -57,7 +59,8 @@ function stage({ lines, seconds = 1, delay = 0, ...settings }) {
     }
   }
   const jump = (to) => { video.seeking = true; video.fire("seeking"); video.currentTime = to; video.seeking = false; video.fire("seeked"); };
-  return { clock, video, context, sounds, asks, problems, dubber, run, jump, ad: (on) => { ad = on; } };
+  const assign = (changes, revoiced) => dubber.assign(dubber.lines.map((l) => (l.index in changes ? { ...l, who: changes[l.index] } : l)), revoiced);
+  return { clock, video, context, sounds, asks, said, assign, problems, dubber, run, jump, ad: (on) => { ad = on; } };
 }
 
 const overlaps = (sounds) => {
@@ -283,4 +286,136 @@ test("a cast edit lets an active voice finish and replaces only affected booking
   assert.deepEqual(s.asks, [0, 1, 2, 1]);
   assert.equal(s.sounds.length, 4);
   assert.equal(s.dubber.report().spoken, 3);
+});
+
+const units = (s) => s.dubber.units.map((u) => [u.index, u.who, u.text, u.revision]);
+const audible = (sounds) => sounds.filter((x) => x.to - x.from > 0.011);
+
+test("correcting a merged line splits it, whichever half it was, and both play on time", async () => {
+  for (const [line, first, second] of [[1, "0", "u1"], [0, "u1", "0"]]) {
+    const s = stage({ lines: [[2, "One.", "0"], [2, "Two.", "0"], [6, "Three.", "0"]] });
+    s.dubber.start();
+    await s.run(0.2);
+    assert.deepEqual(units(s), [[0, "0", "One. Two.", 0], [2, "0", "Three.", 0]]);
+    s.assign({ [line]: "u1" });
+    assert.deepEqual(units(s), [[0, first, "One.", 1], [1, second, "Two.", 1], [2, "0", "Three.", 0]]);
+    await s.run(7);
+    assert.deepEqual(s.said, ["0: One. Two.", "0: Three.", `${first}: One.`, `${second}: Two.`], "the third line isn't asked for again");
+    assert.deepEqual(s.sounds.map((x) => Math.round((x.from + 0.02) * 10) / 10), [2, 2, 6]);
+    assert.deepEqual([s.dubber.report().spoken, s.dubber.report().missed, s.dubber.report().onTime], [3, 0, 3]);
+  }
+});
+
+test("a merged line corrected while it plays finishes once, and is split on rewind", async () => {
+  const s = stage({ lines: [[2, "One.", "0"], [2, "Two.", "0"], [8, "Three.", "0"]], seconds: 2 });
+  s.dubber.start();
+  await s.run(2.5);
+  const end = s.sounds[0].to;
+  s.assign({ 1: "u1" });
+  await s.run(3);
+  assert.equal(s.sounds.length, 1, "nothing is said twice");
+  assert.equal(s.sounds[0].to, end);
+  assert.equal(s.video.volume, 0.8);
+  s.jump(1);
+  await s.run(4);
+  assert.equal(s.sounds.length, 3);
+  assert.equal(s.dubber.report().spoken, 2);
+});
+
+test("a booked merged line is replaced before it starts, and one put back together plays once", async () => {
+  const s = stage({ lines: [[2, "One.", "0"], [2, "Two.", "0"]] });
+  s.dubber.start();
+  await s.run(1);
+  assert.equal(s.sounds.length, 1);
+  s.assign({ 1: "u1" });
+  await s.run(0.2);
+  assert.equal(audible(s.sounds).length, 2);
+  s.assign({ 1: "0" });
+  await s.run(3);
+  assert.equal(audible(s.sounds).length, 1);
+  assert.deepEqual(units(s), [[0, "0", "One. Two.", 2]]);
+  assert.equal(s.said.at(-1), "0: One. Two.");
+});
+
+test("putting two playing voices back together lets both finish", async () => {
+  const s = stage({ lines: [[2, "One.", "a"], [2, "Two.", "b"]], seconds: 2 });
+  s.dubber.start();
+  await s.run(2.5);
+  const ends = s.sounds.map((x) => x.to);
+  s.assign({ 1: "a" });
+  await s.run(0.3);
+  assert.equal(s.video.volume, 0);
+  await s.run(3);
+  assert.deepEqual(s.sounds.map((x) => x.to), ends);
+  assert.equal(s.sounds.length, 2);
+  assert.equal(s.video.volume, 0.8);
+  s.dubber.stop();
+});
+
+test("a line between two merged fragments isn't lost or repeated by a split", async () => {
+  const s = stage({ lines: [[2, "One", "a"], [2.05, "Mid", "b"], [2.1, "again", "a"]] });
+  s.dubber.start();
+  await s.run(2.02);
+  s.assign({ 2: "c" });
+  await s.run(3);
+  assert.equal(audible(s.sounds).length, 2);
+  assert.deepEqual([...s.dubber.started.keys()], [0, 1]);
+});
+
+test("a fragment split off just as its line is booked is said once, even if the line between isn't booked yet", async () => {
+  const s = stage({ lines: [[2, "One", "a"], [2.05, "Mid", "b"], [2.1, "again", "a"]] });
+  s.dubber.start();
+  await s.run(0.52, 0.01);
+  assert.deepEqual([s.sounds.length, s.dubber.next], [1, 1]);
+  s.assign({ 2: "c" });
+  await s.run(4, 0.01);
+  assert.equal(audible(s.sounds).length, 3);
+  assert.equal(s.dubber.report().spoken, 3);
+});
+
+test("late replies for an earlier choice never play", async () => {
+  let n = 0;
+  const s = stage({ lines: [[4, "One.", "0"], [4, "Two.", "0"]], delay: () => [3, 2.5, 2, 0.2, 0.2][n++] ?? 0.1 });
+  s.dubber.start();
+  await s.run(0.3);
+  s.assign({ 1: "u1" });
+  await s.run(0.3);
+  s.assign({ 1: "u2" });
+  await s.run(6);
+  assert.deepEqual(units(s), [[0, "0", "One.", 1], [1, "u2", "Two.", 2]]);
+  assert.equal(s.sounds.length, 2);
+  assert.equal(s.dubber.clips.get(s.dubber.units[1]).revision, 2);
+});
+
+test("someone who comes back later keeps their clips when another line changes", async () => {
+  const s = stage({ lines: [[2, "A one", "a"], [5, "B one", "b"], [20, "A two", "a"], [23, "B two", "b"]] });
+  s.dubber.start();
+  await s.run(1);
+  s.assign({ 3: "a" });
+  s.assign({}, (unit) => unit.who === "b");
+  await s.run(25);
+  assert.deepEqual(s.asks, [0, 1, 2, 3, 1, 3]);
+  assert.equal(s.dubber.report().onTime, 4);
+});
+
+test("tells which lines are on now, each by itself", async () => {
+  const s = stage({ lines: [[2, "One.", "0"], [2, "Two.", "0"], [2, ""], [6, "Three.", "0"]] });
+  const at = (time) => { s.video.currentTime = time; return s.dubber.speaking().map((l) => l.index); };
+  assert.deepEqual([at(0), at(2.5), at(4.5), at(6)], [[], [0, 1], [], [3]]);
+  assert.equal(s.dubber.current().index, 3);
+});
+
+test("corrections keep up with jumps and speed changes", async () => {
+  const s = stage({ lines: Array.from({ length: 60 }, (_, i) => [2 + Math.floor(i / 2) * 3, `Line ${i}.`, "0"]), seconds: 1, delay: 0.3 });
+  s.dubber.start();
+  for (const [i, to] of [0, 30, 12, 60, 3].entries()) {
+    s.jump(to);
+    await s.run(3.4);
+    s.assign({ [i * 7 + 1]: i % 2 ? "u1" : "u2" });
+    s.video.playbackRate = i % 2 ? 1.5 : 1; s.video.fire("ratechange");
+    await s.run(4);
+  }
+  const r = s.dubber.report();
+  assert.equal(r.onTime, r.spoken);
+  assert.equal(new Set(s.dubber.units.flatMap((u) => [u.index, ...u.merged.map((m) => m.index)])).size, 60);
 });

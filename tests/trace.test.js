@@ -178,8 +178,7 @@ test("going back after a voice change plays the new voice", async () => {
     arrives: (line) => { voices.push(line.who); return 0; } });
   s.dubber.start();
   await s.run(6);
-  s.dubber.units[0].who = "b";
-  s.dubber.recast((unit) => unit.index === 0);
+  s.dubber.assign(s.dubber.lines.map((line) => (line.index ? line : { ...line, who: "b" })));
   await s.run(1);
   assert.deepEqual(s.asks, [0, 1]);
   s.jump(1);
@@ -199,7 +198,7 @@ test("a correction after a missed deadline invalidates an outstanding request", 
   s.jump(1);
   await s.run(4);
   assert.deepEqual(s.named("discarded"), ["0"]);
-  assert.equal(s.dubber.clips.get(0).revision, 1);
+  assert.equal(s.dubber.clips.get(s.dubber.units[0]).revision, 1);
   assert.deepEqual(s.named("started"), ["0"]);
   assert.equal(s.trace.summary().cues.stale_starts, 0);
 });
@@ -222,7 +221,7 @@ test("a retry is a new attempt at the same line", async () => {
   const s = stage({ lines: [{ start: 8 }], arrives: (_, n) => (n ? 0 : null) });
   s.dubber.start();
   await s.run(1);
-  s.dubber.clips.get(0).after = 0;
+  s.dubber.clips.get(s.dubber.units[0]).after = 0;
   await s.run(9);
   assert.deepEqual(s.stamps.map((x) => x.attempt), [0, 1]);
   const { cues } = s.trace.summary();
