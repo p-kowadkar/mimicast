@@ -259,7 +259,14 @@
     return tracks.filter((t) => score(t) >= 0).sort((a, b) => score(b) - score(a))[0] || null;
   }
 
-  const api = { parse, fromRows, transcriptLanguage, choose, spoken };
+  function fromNative(cues) {
+    return finish(cues.filter(c => typeof c.text === "string").map(c => ({
+      start: c.startTime, end: c.endTime, raw: c.text,
+      source: c.text.replace(/<((?:\d+:)?\d\d:\d\d\.\d{3})>/g, (_, time) => timed(seconds(time))),
+    })));
+  }
+
+  const api = { parse, fromNative, fromRows, transcriptLanguage, choose, spoken };
   if (typeof module !== "undefined") module.exports = api;
   else root.MimicastCaptions = api;
 })(globalThis);

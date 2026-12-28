@@ -2,6 +2,9 @@
 import io
 import delivery
 import copy
+import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
@@ -84,26 +87,19 @@ def render(command, text, gone=None, limit=30):
         raise subprocess.CalledProcessError(voice.returncode, command)
 
 
-class MacSpeech:
+class SystemSpeech:
     def __init__(self):
         self.voices = {}
         self.languages = {}
         self.language = "en"
         self.error = ""
-        if sys.platform != "darwin":
-            self.error = "Local speech currently requires macOS with an installed voice."
-            return
-        try:
-            result = subprocess.run([SAY, "-v", "?"], capture_output=True, timeout=8, check=True)
-            listing = result.stdout.decode("utf-8", errors="replace")
-            codes = set(re.findall(r"\s([a-z]{2,3})_(?:[A-Z]{2,3}|[0-9]{3})\s", listing))
-            self.languages = {code: voices for code in sorted(codes) if (voices := english_voices(listing, code))}
-            self.voices = self.languages.get("en", {})
-        except (OSError, subprocess.SubprocessError):
-            self.error = "Couldn't list local voices. Check macOS speech settings and restart the helper."
-            return
-        if not self.voices:
-            self.error = "Install an English voice in macOS speech settings and restart the helper."
+        self.discover()
+
+    def discover(self):
+        raise NotImplementedError
+
+    def render_line(self, name, body, output, gone):
+        raise NotImplementedError
 
     @classmethod
     def for_language(cls, code):
@@ -114,7 +110,7 @@ class MacSpeech:
         if language == self.language:
             return self
         if language not in self.languages:
-            raise SpeechError(400, f"Install a {language} voice in macOS speech settings.")
+            raise SpeechError(400, f"Install a {language} voice in system speech settings.")
         backend = copy.copy(self)
         backend.voices = self.languages[language]
         backend.language = language
@@ -153,7 +149,7 @@ class MacSpeech:
         options = {"rate": pace, "gain": gain} if (pace, gain) != (175, 1) else {}
         ident = self.require(voice)
         locale = "en-US" if self.language == "en" else f"{self.language}-{self.voices[ident][1]}"
-        return {"provider": "local", "model": "macos-say-v1", **options, "language_code": locale,
+        return {"provider": "local", "model": self.engine, **options, "language_code": locale,
                 "speaker": ident, "text": text, "speech_sample_rate": RATE}
 
     def speak(self, body, gone=None):
@@ -162,14 +158,99 @@ class MacSpeech:
         try:
             with tempfile.TemporaryDirectory() as folder:
                 output = Path(folder) / "line.wav"
-                speed = ["-r", str(body["rate"])] if "rate" in body else []
-                render([SAY, "-v", name, *speed, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
-                        "-o", str(output)], body["text"].encode(), gone)
+                self.render_line(name, body, output, gone)
                 audio = output.read_bytes()
         except (OSError, subprocess.SubprocessError):
             raise SpeechError(503, "Local speech failed. Check the installed voice or choose another.") from None
         check_wav(audio)
         return delivery.amplify(audio, body.get("gain", 1))
+
+
+class MacSpeech(SystemSpeech):
+    engine = "macos-say-v1"
+
+    def discover(self):
+        if sys.platform != "darwin":
+            self.error = "Local speech currently requires macOS with an installed voice."
+            return
+        try:
+            result = subprocess.run([SAY, "-v", "?"], capture_output=True, timeout=8, check=True)
+            listing = result.stdout.decode("utf-8", errors="replace")
+            codes = set(re.findall(r"\s([a-z]{2,3})_(?:[A-Z]{2,3}|[0-9]{3})\s", listing))
+            self.languages = {code: voices for code in sorted(codes) if (voices := english_voices(listing, code))}
+            self.voices = self.languages.get("en", {})
+        except (OSError, subprocess.SubprocessError):
+            self.error = "Couldn't list local voices. Check macOS speech settings and restart the helper."
+            return
+        if not self.voices:
+            self.error = "Install an English voice in macOS speech settings and restart the helper."
+
+    def render_line(self, name, body, output, gone):
+        speed = ["-r", str(body["rate"])] if "rate" in body else []
+        render([SAY, "-v", name, *speed, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
+                "-o", str(output)], body["text"].encode(), gone)
+
+
+class WindowsSpeech(SystemSpeech):
+    engine = "windows-speech-v1"
+
+    @staticmethod
+    def command(action):
+        shell = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = """
+            $ErrorActionPreference = 'Stop'
+            Add-Type -AssemblyName System.Speech
+            $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+            try {
+        """ + action + """
+            } finally { $voice.Dispose() }
+        """
+        return [str(shell), "-NoProfile", "-NonInteractive", "-Command", script]
+
+    def discover(self):
+        try:
+            command = self.command("""
+                $voices = @($voice.GetInstalledVoices() | Where-Object { $_.Enabled } | ForEach-Object {
+                    @{ name = $_.VoiceInfo.Name; culture = $_.VoiceInfo.Culture.Name }
+                })
+                [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+                [Console]::Write((ConvertTo-Json -InputObject $voices -Compress))
+            """)
+            result = subprocess.run(command, capture_output=True, timeout=12, check=True)
+            rows = json.loads(result.stdout.decode("utf-8-sig"))
+            for row in sorted(rows, key=lambda r: r["name"]):
+                match = re.fullmatch(r"([a-z]{2,3})-(?:[A-Za-z]+-)?([A-Z]{2}|\d{3})", row["culture"])
+                if match:
+                    code, region = match.groups()
+                    name = row["name"]
+                    ident = "win-" + code + "-" + hashlib.sha256(name.encode()).hexdigest()[:16]
+                    self.languages.setdefault(code, {})[ident] = (name, region, name)
+            self.voices = self.languages.get("en", {})
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
+            self.error = "Couldn't list Windows speech voices. Check Windows PowerShell and restart the helper."
+            return
+        if not self.voices:
+            self.error = "Install an English Windows desktop speech voice or select another installed language."
+
+    def render_line(self, name, body, output, gone):
+        # Only the fixed program goes on the command line. Speak treats stdin text as plain words.
+        command = self.command("""
+            $line = ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd())
+            $voice.SelectVoice($line.name)
+            $voice.Rate = [int]$line.rate
+            $format = [System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(
+                24000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,
+                [System.Speech.AudioFormat.AudioChannel]::Mono)
+            $voice.SetOutputToWaveFile($line.output, $format)
+            $voice.Speak([string]$line.text)
+        """)
+        rate = max(-5, min(5, round((body.get("rate", 175) - 175) / 16)))
+        payload = dict(name=name, text=body["text"], output=str(output), rate=rate)
+        render(command, json.dumps(payload, ensure_ascii=True).encode("ascii"), gone)
+
+
+def local_speech():
+    return WindowsSpeech() if sys.platform == "win32" else MacSpeech()
 
 
 def selected_backend(backend, config):

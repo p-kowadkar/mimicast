@@ -18,6 +18,8 @@
   [hidden] { display: none; }
 </style>
 <h1>Mimicast</h1>
+<button id="site" type="button" hidden style="max-width:100%; overflow-wrap:anywhere"></button>
+<p id="site_status" role="status"></p>
 <form id="connect">
   <label>Token from the helper's window <input id="token" type="password" autocomplete="off" spellcheck="false" required></label>
   <button>Connect</button>
@@ -53,5 +55,6 @@
 </details>
 <p id="status" role="status"></p>
 <script src="lib/helper.js"></script>
+<script src="lib/sites.js"></script>
 <script src="popup.js"></script>
 </html>

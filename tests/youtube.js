@@ -107,7 +107,7 @@ function addTranscript(window, { layout = "new", open = false, data = true, rows
 // `stuck` lists the caption requests, counted from 1, that never get a reply.
 // `slow` is how long each caption reply takes.
 // `empty` is whether caption replies come back with nothing in them, or how many do before a real one.
-function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, slow = 0, stuck = [], stored = { token }, cast = true, transcript = null, detect = null } = {}) {
+function youtube({ port, token, video = "kosys", languages = ["ja", "en"], captionsOn = false, empty = false, slow = 0, stuck = [], stored = { token }, cast = true, transcript = null, detect = null, html5 = null } = {}) {
   const dom = new JSDOM('<!doctype html><body><div id="movie_player"><video></video></div></body>', {
     url: `https://www.youtube.com/watch?v=${video}`, runScripts: "outside-only", pretendToBeVisual: true,
   });
@@ -152,7 +152,7 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
   const clock = {
     currentTime: { get: () => (from === null ? at : at + (performance.now() - from) / 1000), set: (v) => { at = v; if (from !== null) from = performance.now(); } },
     paused: { get: () => from === null }, readyState: { value: 4 }, seeking: { value: false }, ended: { value: false },
-    playbackRate: { value: 1 },
+    playbackRate: { value: 1, writable: true },
     volume: { get: () => level, set: (v) => { level = v; element.dispatchEvent(new window.Event("volumechange")); } },
   };
   Object.defineProperties(element, clock);
@@ -177,9 +177,23 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
   window.Element.prototype.attachShadow = function (options) { panel = attach.call(this, options); return panel; };
   const pass = background(stored, port);
   const sent = [];
-  const send = (message) => { sent.push(message); return pass(message); };
+  const messages = new Set();
+  const send = async (message) => {
+    sent.push(message);
+    if (html5 && message.type === "checkSite") return html5.approved !== false;
+    return pass(message);
+  };
   const refuse = async (message) => (message.type === "cast" ? { ok: true, data: { state: "failed", error: "no credits" } } : send(message));
   window.chrome = { ...(detect && { i18n: { detectLanguage: async (text) => detect(text) } }), runtime: { id: "me", sendMessage: cast ? send : refuse } };
+  window.chrome.runtime.onMessage = { addListener: listener => messages.add(listener), removeListener: listener => messages.delete(listener) };
+  if (html5) {
+    dom.reconfigure({url: "https://videos.example/watch?secret=private"});
+    player.removeAttribute("id");
+    element.setAttribute("src", "/movie.mp4?signature=private");
+    Object.defineProperty(element, "textTracks", {value: html5.tracks});
+    window.eval(read("lib/sites.js"));
+    window.eval(read("lib/html5.js"));
+  }
   // jsdom leaves event.source empty; browsers fill it in.
   window.postMessage = (data) => setTimeout(() => window.dispatchEvent(new window.MessageEvent("message", { data: structuredClone(data), source: window })), 0);
   const copied = [];
@@ -189,6 +203,8 @@ function youtube({ port, token, video = "kosys", languages = ["ja", "en"], capti
 
   return {
     window, state, sounds, levels, element, sent, shelf,
+    notify: message => { for (const listener of messages) listener(message); },
+    pause: () => { at = element.currentTime; from = null; element.dispatchEvent(new window.Event("pause")); },
     async timings() {
       const button = [...panel.querySelectorAll("button")].find((b) => b.textContent === "Copy timings");
       if (button.hidden) return null;

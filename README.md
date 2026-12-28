@@ -1,26 +1,30 @@
 # Mimicast
 
-Watch a captioned YouTube video with an English dub generated on your Mac. Mimicast usually prepares about 15 seconds of speech ahead and plays each line when its caption is due. At faster playback speeds or when voices take longer to generate, it can prepare up to 60 seconds of video ahead. You can start with no API key and no saved audio.
+Watch a captioned video dubbed into a language you choose. YouTube works by default. On other sites you can enable the extension for that host. Mimicast usually prepares about 15 seconds of speech ahead and plays each line when its caption is due. At faster playback speeds or when voices take longer to generate, it can prepare up to 60 seconds of video ahead. You can start with no API key and no saved audio.
 
-**Local** uses English voices installed on macOS. Casting and speech stay on your computer. YouTube still needs its normal connection. **Sarvam** is an optional online mode that sends captions and dialogue to [Sarvam](https://docs.sarvam.ai) and can incur charges. Mimicast never switches to it automatically.
+**Local** uses installed system voices. Casting, optional translation and speech stay on your computer. The video site still needs its normal connection. **Sarvam** is an optional online mode that sends captions and dialogue to [Sarvam](https://docs.sarvam.ai) and can incur charges. Mimicast never switches to it automatically.
 
 I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
 
-**Version 0.5.0** prioritizes the next line and starts reading the transcript sooner when YouTube returns empty captions. Local recognizes single-speaker WebVTT tags as well as speakers in shared captions and keeps your manual corrections. Automatic recognition from sound is still a separate [experiment](benchmarks/README.md#corrections-as-speaker-references).
+Local recognizes caption labels, including multiple speakers within a single cue, and keeps your manual corrections. It can adjust pace and volume to the line. Automatic recognition from sound is a separate [experiment](benchmarks/README.md#corrections-as-speaker-references). The extension does not capture tab audio or use a microphone.
 
 | Checked | How |
 |-|-|
 | Local speech and replay | Fresh helper, two installed voices, distinct WAVs and exact cache hits with cloud calls blocked |
-| Casting rules, moods, saving, timing, pausing, jumping, volume | Automated tests with a fake Sarvam and a pretend YouTube page |
+| Japanese and Korean to English and Hindi | 20 original sentences translated and synthesized on a Mac in both targets. Some translations changed the meaning. |
+| Other HTML5 players | A local test page in an isolated Chrome profile with native subtitles, repeated speech, seeks, pause, reload and removal. Localhost access was pre-granted for this test. |
+| Casting rules, moods, saving, timing, pausing, jumping, volume | Automated tests with a fake Sarvam and a simulated YouTube page |
 | **Not yet:** how often the script reader picks the right speaker or mood | Needs a scored run |
 | YouTube transcript fallback | Local playback in Chrome on anime and a Korean drama. Both transcript layouts have automated tests. |
 | **Not yet:** listening through a complete show or testing Windows | Needs a first run |
 
 ## Set it up on macOS
 
-**Upgrading?** Restart the helper, reload the unpacked extension and refresh open YouTube tabs. If you’re coming from 0.2.1, Mimicast starts in Local even if a key exists. Your Sarvam settings, casts and clips stay in place. Choose Sarvam explicitly to use them again.
+**Upgrading?** Restart the helper, reload the unpacked extension and refresh open video tabs. If you’re coming from 0.2.1, Mimicast starts in Local even if a key exists. Your Sarvam settings, casts and clips stay in place. Choose Sarvam explicitly to use them again.
 
-You need Chrome, Python 3.9 or newer and at least one installed English system voice. Install more voices for different speakers. The helper uses the Python standard library.
+You need Chrome, Python 3.9 or newer and at least one system voice in the dub language. Install more voices for different speakers. Same-language playback uses the Python standard library and the system speech tool.
+
+**Offline translation** requires macOS 26 or later, the Mac developer tools with a macOS 26 SDK and installed translation languages for the pair. Install the packs in macOS language settings. The helper compiles a small Swift program on first translation. It checks installed packs and never requests a download. A voice in the menu means the computer can speak that language. Translation availability is checked separately.
 
 **1. Get the code**
 
@@ -48,11 +52,30 @@ Leave its window open. The token it prints pairs the extension with this helper 
 1. Open [Kosys! #3.4](https://www.youtube.com/watch?v=YHvzxVRL3E8). If YouTube was already open, reload the page.
 2. Press play, then **Dub this** in the panel at the bottom right.
 
-Look for **Voices: Local, on this computer** and an English caption count. The original plays while the helper prepares speech. During playback, Mimicast skips a line if more than half of it has already passed before it can join in. You can pause while it gets ahead. With Sarvam the first cast can take longer because it reads the script and measures the voices.
+Look for **Voices: Local, on this computer** and a caption count. The original plays while the helper prepares speech. During playback, Mimicast skips a line if more than half of it has already passed before it can join in. You can pause while it gets ahead. With Sarvam the first cast can take longer because it reads the script and measures the voices.
 
-If the panel says **transcript panel**, Mimicast used YouTube’s transcript. After two empty caption replies, or one empty reply followed by silence, Mimicast checks the transcript while it keeps trying the timed captions. The first usable result wins. Set YouTube’s display language to match the dub language and reload the page. For Local, choose English. Transcript times can be rounded to whole seconds, so speech can start up to a second early. The transcript alone doesn’t supply a second track for speaker labels.
+If the panel says **transcript panel**, Mimicast used YouTube’s transcript. After two empty caption replies, or one empty reply followed by silence, Mimicast checks the transcript while it keeps trying the timed captions. The first usable result wins. Local can translate an identified transcript. Set YouTube’s display language to the desired caption language and reload if the transcript is wrong. Transcript times can be rounded to whole seconds, so speech can start up to a second early. The transcript alone doesn’t supply a second track for speaker labels.
 
 By default the player lowers the entire soundtrack to zero during each dubbed line. Music and effects go quiet too. You may still hear the original dialogue in gaps between lines. The slider in the panel lets you keep some of the original audio throughout.
+
+## Use another video site
+
+Open the page in Chrome, click the Mimicast toolbar icon and choose **Enable on** followed by the site name. Approve that host in Chrome. Access applies to that scheme and hostname across ports and persists until you disable it. Subdomains are separate. The extension registers the player for that site and tries to attach immediately. Reload the page if the panel does not appear. **Disable on** stops active dubs there and removes the registration.
+
+The panel follows the playing video, preferring the largest one when several play. It reads the browser’s subtitle or caption tracks, temporarily switching a disabled track to hidden while loading its cues. It can also read a file you choose with **Caption file**. A site that draws captions itself may expose no readable track. The adapter cannot reach players inside cross-origin frames or closed components. Ads are detected only when the player marks them or changes the media. On a media change, press **Dub this** again.
+
+## Choose a language and delivery
+
+1. In the popup, select **Local**, a dub language and a voice, then **Save**. Restart the dub. A language with just one installed voice will use it for every speaker.
+2. Check the source and target in the panel. Local uses matching captions when available. Otherwise it translates short groups as playback approaches. For files and unlabelled transcripts, unreliable detection can fall back to English. Use **Delivery and timing** to pick a source track or specify the language of a file.
+3. Switch back to a previous dub language to reuse the original timeline, speaker assignments and language-specific voices for the same captions. Translations stay in a bounded in-memory cache. Speech and cast data are saved locally.
+4. Choose **Follow captions**, **Plain**, **Soft** or **Energetic**. Automatic delivery uses punctuation and stage directions. The maximum compression setting controls how far playback can speed up a long reading. In the popup, **Compare two Local readings** plays the same words with and without direction. Listen to both before pressing **Reveal**.
+
+Translation can miss context or names. For example, an offline Korean-to-Hindi check turned a request about switching off the lights into one about extinguishing a fire. If offline translation is unavailable, use captions matching the target or install the language packs.
+
+## Windows setup (experimental)
+
+Use Windows PowerShell and run `py -3 helper/helper.py`, then follow the extension steps above. Local uses installed Windows desktop voices exposed through System.Speech. Use matching-language captions on Windows. The voice adapter has automated tests with simulated Windows responses and still needs a real Windows listening check.
 
 ## Check the timing
 
@@ -64,7 +87,7 @@ For the [local timing checks](benchmarks/README.md#first-watch-helper-timing), y
 
 ## Fix the cast
 
-Local looks for a WebVTT voice tag such as `<v Mira>Ready?</v>` or a speaker label such as `[Mina]` or `JO:` in the dub captions or in one matching original caption. Lines marked **No speaker yet** share a voice until you assign them. Local voices use neutral delivery.
+Local looks for a WebVTT voice tag such as `<v Mira>Ready?</v>` or a speaker label such as `[Mina]` or `JO:` in the dub captions or in one matching original caption. Lines marked **No speaker yet** share a voice until you assign them. The selected delivery changes how each voice reads the line.
 
 1. Open **Cast** while the dub plays. The heading changes to **Now** during a line.
 2. Click a speaker’s name to give them the current line, or press **Option** (**Alt** on Windows) and their number. Choose **Speaker 2 (new)** or another empty slot to add someone.
@@ -104,11 +127,15 @@ The helper creates `helper/config.json` on first run. These settings apply to Sa
 - `moods`: replaces how a mood is spoken, for example `{"angry": {"pace": 1.2, "loudness": 2}}`. The built-in ones are in `helper/casting.py`
 - `chat_model`: the Sarvam-hosted model that reads the script, `sarvam-105b` by default
 
-The dub language picks the caption track. There's no translation yet. Local requires English captions. A Hindi dub with Sarvam needs Hindi captions and a compatible voice.
+Sarvam needs matching captions and a compatible voice for the language you choose. The offline translator is available in Local mode.
+
+### Local storage
+
+`local_cache_mb` in `helper/config.json` sets the budget for newly generated Local speech. The default is 512 MiB. Restart the helper after changing it. When a new clip would exceed the budget, the oldest unused Local clips are evicted first. Set the budget to 0 to stop saving new Local speech. Older unmanaged clips, paid speech, cast data and corrections are outside this limit. The budget does not erase previously saved files when changed.
 
 ## If something's off
 
-- If no local voice is ready, install an English voice in macOS speech settings and restart the helper. If a saved voice was removed, select an installed replacement.
+- If no local voice is ready, install a voice for your target language in system speech settings and restart the helper. If a saved voice was removed, select an installed replacement.
 - **"Can't reach the helper":** its window was closed, or Chrome is out of date. Chrome 142 and 143 could block extensions from reaching programs on your own computer.
 - **"YouTube didn't hand over the captions":** reload the page once. If it keeps happening, load an `.srt` or `.vtt` with **Caption file**.
 - **"One voice for now":** the script reader failed, and the panel says why. Press **Stop** and **Dub this** to try again.
@@ -119,17 +146,18 @@ The dub language picks the caption track. There's no translation yet. Local requ
 ## How it works
 
 - `extension/page.js` keeps a copy of the caption reply that YouTube's own player receives. If the player hasn't asked for the track, it tries switching caption tracks to trigger a reply, then puts your caption setting back. YouTube's transcript panel is the fallback.
+- `extension/lib/html5.js` finds native players and reads text cues on enabled sites. `extension/lib/sites.js` handles registration and removal. The helper receives an opaque media identifier without the media URL.
 - `helper/helper.py` listens on `127.0.0.1`, checks the pairing token and enforces the selected provider. It stores dialogue, audio and casts under `helper/data`. A cache hit reuses speech from the same provider. Local speech doesn't use the Sarvam character allowance.
-- `helper/local_cast.py` assigns voices from caption labels and saves corrections for each video and caption version. `helper/speech.py` sends dialogue over standard input to the macOS speech tool and checks the resulting WAV.
+- `helper/local_cast.py` assigns voices from caption labels and saves corrections for each video and caption version. `helper/speech.py` sends dialogue over standard input to the system speech tool and checks the resulting WAV.
 - In Sarvam mode, `helper/casting.py` asks the chat model for characters, then speakers and moods in groups of 50 lines. It uses the original captions and measures the depth of each Sarvam voice. Moods can change pace, pitch, loudness, temperature and punctuation.
-- `extension/lib/dubber.js` books each line with the browser's audio clock, a second or so early. A line that's too long is sped up by at most 1.25x without changing its pitch. If that isn't enough, its end is cut so the next line starts on time.
+- `extension/lib/dubber.js` books each line with the browser's audio clock, a second or so early. A line that's too long is sped up by at most 1.25x by default, with a selectable limit up to 1.5x. If that isn't enough, its end is cut so the next line starts on time.
 
 ## What it can't do
 
 - Live streams, or videos with no captions
 - Remove only the original voices. A video has one volume, so music and effects go quiet under each line too
-- Act like a real performer. Local voices use neutral delivery. Sarvam can vary the delivery, but it may miss the emotion
-- Other sites. It's YouTube only for now, and it doesn't touch copy-protected video
+- Recreate the original acting. Pace and volume changes can miss the emotion
+- Access protected streams, read burned-in captions or reliably detect all embedded ads
 - Good automatic captions. They arrive in fragments, so expect a choppy dub
 
 ## Run the tests

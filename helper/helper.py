@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mimicast helper: cast captions and make speech on this Mac or with opt-in Sarvam.
+"""Mimicast helper: cast captions and make speech locally or with opt-in Sarvam.
 
 Python 3.9+, nothing to install. It holds the API key, so the browser never sees it.
 
@@ -43,7 +43,7 @@ import languages  # noqa: E402
 import turns  # noqa: E402
 from cast_store import CastFiles  # noqa: E402
 from local_cast import LocalCasts  # noqa: E402
-from speech import Cancelled, MacSpeech, SpeechError, selected_backend  # noqa: E402
+from speech import Cancelled, SpeechError, SystemSpeech, local_speech, selected_backend  # noqa: E402
 from timings import Timings  # noqa: E402
 
 VERSION = "0.5.0"
@@ -147,7 +147,8 @@ def load_token():
 class Clips:
     """WAV files on disk, plus a SQLite index of what each one says and which line used it."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, budget=512 * 1024 * 1024):
+        self.budget = budget
         self.folder = folder / "clips"
         self.folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
@@ -158,7 +159,28 @@ class Clips:
         self.db.execute("""CREATE TABLE IF NOT EXISTS uses (
             video TEXT, line INTEGER, clip TEXT, PRIMARY KEY (video, line, clip))""")
         self.db.execute("CREATE TABLE IF NOT EXISTS reading (at REAL, model TEXT, rupees REAL)")
+        # Manage only newly created, reproducible Local speech. Paid and legacy files stay untouched.
+        self.db.execute("CREATE TABLE IF NOT EXISTS local_cache (id TEXT PRIMARY KEY, used REAL, bytes INTEGER)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS oldest ON local_cache(used)")
         self.db.commit()
+
+    def trim(self):
+        total = self.db.execute("SELECT COALESCE(SUM(bytes),0) FROM local_cache").fetchone()[0]
+        if total <= self.budget:
+            return
+        for clip, size in self.db.execute("SELECT id,bytes FROM local_cache ORDER BY used").fetchall():
+            if not re.fullmatch(r"[0-9a-f]{32}", clip):
+                continue
+            try:
+                (self.folder / f"{clip}.wav").unlink(missing_ok=True)
+            except OSError:
+                continue
+            self.db.execute("DELETE FROM local_cache WHERE id=?", (clip,))
+            self.db.execute("DELETE FROM clips WHERE id=? AND chars=0", (clip,))
+            self.db.execute("DELETE FROM uses WHERE clip=?", (clip,))
+            total -= size
+            if total <= self.budget:
+                break
 
     def spent_on_reading(self, when):
         with self.lock:
@@ -170,20 +192,32 @@ class Clips:
 
     def read(self, clip):
         path = self.folder / f"{clip}.wav"
-        return path.read_bytes() if path.exists() else None
+        with self.lock, self.db:
+            try:
+                audio = path.read_bytes()
+            except FileNotFoundError:
+                return None
+            self.db.execute("UPDATE local_cache SET used=? WHERE id=?", (time.time(), clip))
+            return audio
 
     def save(self, clip, body, audio, *, billable):
         part = self.folder / f"{clip}.part"
+        if not billable and len(audio) > self.budget:
+            return
         part.write_bytes(audio)
-        part.replace(self.folder / f"{clip}.wav")
         with self.lock, self.db:
+            part.replace(self.folder / f"{clip}.wav")
+            if not billable:
+                self.db.execute("INSERT OR REPLACE INTO local_cache VALUES (?,?,?)", (clip, time.time(), len(audio)))
+                self.trim()
             self.db.execute("INSERT OR REPLACE INTO clips VALUES (?,?,?,?,?,?,?,?)", (
                 clip, body["text"], body["model"], body["speaker"], body["language_code"],
                 len(body["text"]) if billable else 0, len(audio), time.time()))
 
     def note_use(self, video, line, clip):
         with self.lock, self.db:
-            self.db.execute("INSERT OR IGNORE INTO uses VALUES (?,?,?)", (video, line, clip))
+            self.db.execute("INSERT OR IGNORE INTO uses SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM clips WHERE id=?)",
+                            (video, line, clip, clip))
 
     def chars_since(self, when):
         with self.lock:
@@ -346,7 +380,7 @@ class Studio:
         local = provider == "local"
         if local:
             voice = (part or {}).get("speaker") or config["local_voice"]
-            if isinstance(self.local, MacSpeech):
+            if isinstance(self.local, SystemSpeech):
                 body = selected_backend(self.local, config).request(text, voice, mood=mood, room=room)
             else:
                 body = self.local.request(text, voice)
@@ -831,7 +865,9 @@ def make_server(port, key, token, data=None, local=None):
     server.token = token
     server.timings = Timings()
     server.settings_lock = threading.Lock()
-    server.studio = Studio(key, Clips(data), local or MacSpeech())
+    mb = load_config().get("local_cache_mb", 512)
+    budget = mb * 1024 * 1024 if type(mb) is int and mb >= 0 else 512 * 1024 * 1024
+    server.studio = Studio(key, Clips(data, budget), local or local_speech())
     server.local_casts = LocalCasts(data, server.studio.local, load_config)
     server.casts = Casts(data, server.studio)
     return server
@@ -850,7 +886,7 @@ def main():
         config, key = load_config(), load_key()
         if options.check:
             if config["provider"] == "local":
-                local = selected_backend(MacSpeech(), config)
+                local = selected_backend(local_speech(), config)
                 sample = "नमस्ते।" if local.language == "hi" else "Testing."
                 audio = local.speak(local.request(sample, config["local_voice"]))
                 return print(f"Working. Local speech produced {len(audio):,} bytes of audio.")

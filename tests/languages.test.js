@@ -38,6 +38,24 @@ for (const source of ["ja", "ko"]) {
   });
 }
 
+test("changing the caption language reads the actual new track and cancels pending audio", async t => {
+  const helper = await new StandIn({local_language:"en", local_languages:{en:LOCAL},
+    translate: ({texts}) => ({texts:texts.map(() => "Translated.")})}).start();
+  const page = youtube({port:helper.port, token:helper.token, languages:["en", "ja"]});
+  t.after(() => {page.close(); helper.stop();});
+  page.press();
+  await until(() => helper.to("/clip").length, 3000, "English speech");
+  const source = page.panel().querySelector("#mimicast-source");
+  source.value = "ja";
+  source.dispatchEvent(new page.window.Event("change"));
+  await until(() => helper.to("/clip").some(a => a.body.text === "Translated."), 4000, "Japanese track");
+  assert.match(helper.to("/cast").at(-1).body.lines[0].text, /だれか/);
+  assert.equal(helper.to("/translate")[0].body.source, "ja");
+  page.notify({type:"settingsChanged"});
+  assert.equal(page.panel().querySelector(".main").textContent, "Dub this");
+  assert.equal(page.element.volume, 1);
+});
+
 test("a missing language stops the dub without sending the source to a mismatched voice", async t => {
   const { page, helper } = await open(t, "ko", () => ({error: "Install offline languages"}));
   await until(() => /Install offline/.test(page.text()), 4000);

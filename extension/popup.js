@@ -42,6 +42,11 @@ function fill(reply, done) {
   const problem = MimicastHelper.problem(data);
   if (!known) return say(problem, true);
   show(data.provider);
+  const sample = field("sample");
+  if (sample.value === sample.defaultValue) {
+    sample.value = sample.defaultValue = data.local_language === "hi"
+      ? "रुको! तुम अपना बैग ट्रेन में भूल गए!" : "Wait! You left your bag on the train!";
+  }
   saved = data;
   resetComparison();
   const names = new Intl.DisplayNames(["en"], { type: "language" });
@@ -139,3 +144,30 @@ field("reveal").onclick = () => {
   field("answer").textContent = (trial.plain ? "A follows the captions. B is plain." : "A is plain. B follows the captions.")
     + " Neutral lines may sound identical.";
 };
+
+// Only a direct click in the popup may request access to the displayed host.
+if (chrome.scripting && chrome.tabs) (async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const site = MimicastSites.scope(tab?.url);
+  if (!site) return;
+  const button = field("site");
+  const label = field("site_status");
+  let enabled = await MimicastSites.allowed(site);
+  function showAccess() {
+    button.textContent = (enabled ? "Disable on " : "Enable on ") + site.host;
+    button.disabled = false;
+    button.hidden = false;
+  }
+  showAccess();
+  button.onclick = async () => {
+    button.disabled = true;
+    try {
+      label.textContent = await (enabled ? MimicastSites.disable(site) : MimicastSites.enable(site, tab.id));
+    } catch {
+      label.textContent = "Could not change access. Check this site's extension permissions.";
+    } finally {
+      enabled = await MimicastSites.allowed(site);
+      showAccess();
+    }
+  };
+})();

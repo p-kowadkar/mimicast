@@ -1,6 +1,17 @@
-// The small panel on YouTube's watch page, and the glue between captions, helper and player.
-(function () {
+// Watch panel shared by the YouTube adapter and explicitly enabled HTML5 sites.
+(async function () {
   "use strict";
+  const site = globalThis.MimicastSite;
+  const scope = site && MimicastSites.scope(location.href);
+  if (site) {
+    if (!scope || site.attached) return;
+    site.attached = true;
+    const ok = await chrome.runtime.sendMessage({ type: "checkSite", pattern: scope.pattern }).catch(() => false);
+    if (!ok) { site.attached = false; return; }
+  }
+  const lifetime = new AbortController();
+  const scan = site && site.monitor(document, location);
+  let media;
   const { parse, fromRows, transcriptLanguage, choose } = globalThis.MimicastCaptions;
   const { Dubber } = globalThis.MimicastDubber;
   const { readWav } = globalThis.MimicastAudio;
@@ -10,8 +21,8 @@
   const LANGUAGES = new Intl.DisplayNames(["en"], { type: "language" });
   const languageName = (code) => { try { return LANGUAGES.of(code); } catch { return code; } };
   const videoOnPage = () => (location.pathname === "/watch" && new URLSearchParams(location.search).get("v")) || "";
-  const element = () => document.querySelector("#movie_player video");
-  const inAd = () => !!document.querySelector("#movie_player.ad-showing");
+  const element = () => site ? media?.video : document.querySelector("#movie_player video");
+  const inAd = () => site ? site.advertising(element()) : !!document.querySelector("#movie_player.ad-showing");
   const PROVIDERS = { local: "Local, on this computer", sarvam: "Sarvam, online" };
   const SWITCHED = "The voice source changed, so the dub stopped. Press Dub this to start again with the new one.";
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -38,7 +49,7 @@
     });
   }
 
-  window.addEventListener("message", (event) => {
+  if (!site) window.addEventListener("message", (event) => {
     const message = event.data;
     if (event.source !== window || message?.from !== "mimicast-page") return;
     if (message.type === "answer") waiting.get(message.id)?.(message.value);
@@ -58,6 +69,11 @@
   // ---- captions ----------------------------------------------------------------------------
 
   async function readCaptions(mine, language) {
+    if (site) {
+      const result = await site.captions(element(), language, mine.localTranslation, () => show === mine, mine.preferred);
+      Object.assign(mine, result);
+      return;
+    }
     if (inAd()) {
       mine.trace.stage("ad_wait");
       while (inAd() && show === mine) await pause(300); // the player describes the ad until it ends
@@ -73,11 +89,11 @@
     const tracks = found?.tracks;
     mine.title = found?.title || document.title.replace(/ - YouTube$/, "");
     mine.channel = found?.channel || "";
-    const track = Lang.track(tracks || [], language, mine.localTranslation, choose);
+    const track = Lang.track(tracks || [], mine.preferred || language, mine.localTranslation && !mine.preferred, choose);
     if (tracks && !track) {
       const others = [...new Set(tracks.map((t) => languageName(t.languageCode)))].join(", ");
       throw new Error(tracks.length
-        ? `No ${languageName(language.split("-")[0])} captions here, only ${others}. Choose Local for offline translation.`
+        ? `No ${languageName(mine.preferred || language.split("-")[0])} captions here, only ${others}. Choose automatic caption language on Local.`
         : "This video has no captions, so there's nothing to dub. You can load a caption file instead.");
     }
     const exact = (lines) => {
@@ -366,7 +382,10 @@
     draw();
     try {
       await mine.saving; // corrections belong to the cast they were made on, so they land before it can change
+      if (show !== mine) return;
+      if (site && site.protectedVideo(element())) throw new Error("This player uses protected or live media.");
       const helper = await askHelper({ type: "status" });
+      if (show !== mine) return;
       if (!helper.ok) throw new Error(helper.error);
       mine.trace.stage("helper_ready");
       // The provider is fixed here for the whole watch. A cast belongs to the voices it was made with.
@@ -377,26 +396,34 @@
       if (choice !== mine.choice) Object.assign(mine, { provider, choice, cast: null, castProblem: "", made: 0, saved: 0 });
       const language = language_code.split("-")[0]; // en-US and en-IN read the same captions
       mine.target = language;
+      const preferred = mine.localTranslation ? sourceLanguage.value : "";
+      const switchTrack = preferred !== mine.preferred && !mine.file;
+      mine.preferred = preferred;
       if (file) {
+        mine.file = true;
         mine.original = mine.hearing = null;
         mine.lines = parse(await file.text());
         mine.cast = null;
         mine.source = file.name;
         mine.language = mine.localTranslation ? await Lang.detect(mine.lines) || "en" : language;
         if (!mine.lines.length) throw new Error("That file has no lines I can read. Use .srt, .vtt or YouTube's json3.");
-      } else if (!mine.lines.length || (!mine.localTranslation && mine.language && mine.language !== language)) {
+      } else if (switchTrack || !mine.lines.length || (!mine.localTranslation && mine.language && mine.language !== language)) {
         mine.original = mine.hearing = null;
+        mine.file = false;
+        mine.lines = [];
+        mine.source = "";
         mine.language = language;
         mine.cast = null;
         await readCaptions(mine, language_code);
       }
       if (show !== mine) return;
-      mine.sourceCode = (mine.localTranslation && sourceLanguage.value) || mine.language;
+      mine.sourceCode = (mine.file && mine.preferred) || mine.language;
       mine.trace.stage("captions_ready", { count: mine.lines.length });
       draw();
       if (!mine.cast || again) await castVoices(mine, again);
       if (show !== mine) return;
       const video = element();
+      if (site && site.protectedVideo(video)) throw new Error("This player uses protected or live media.");
       if (!video) throw new Error("I can't find the player. Reload the page.");
       mine.delivery = delivery.value;
       mine.dubber = new Dubber({
@@ -534,7 +561,9 @@
   castHint.style.fontSize = "12px";
   const mix = make("label", box, { className: "mix", textContent: "Original under the dub" });
   const slider = make("input", mix, { type: "range", min: 0, max: 60, step: 5 });
-  slider.value = localStorage.getItem("mimicast-under") || 0;
+  // Sites cannot set or persist the viewer's mix and delivery preferences.
+  const preferences = site ? null : localStorage;
+  slider.value = preferences?.getItem("mimicast-under") || 0;
   const more = make("div", box, { className: "more" });
   const pick = make("label", more, { textContent: "Caption file" });
   const file = make("input", pick, { type: "file", accept: ".srt,.vtt,.json,.json3,.xml,.ttml" });
@@ -547,9 +576,9 @@
     const row = make("label", settings, { className: "mix", textContent: title });
     const menu = make("select", row, { id: key });
     for (const [value, textContent] of values) make("option", menu, { value, textContent });
-    menu.value = values.find(([v]) => v === localStorage.getItem(key))?.[0] || values[0][0];
+    menu.value = values.find(([v]) => v === preferences?.getItem(key))?.[0] || values[0][0];
     menu.addEventListener("change", () => {
-      localStorage.setItem(key, menu.value);
+      if (key !== "mimicast-source") preferences?.setItem(key, menu.value);
       if (show.state === "on") { end(); begin(); }
     });
     return menu;
@@ -573,7 +602,7 @@
     begin(chosen);
   });
   slider.addEventListener("input", () => {
-    localStorage.setItem("mimicast-under", slider.value);
+    preferences?.setItem("mimicast-under", slider.value);
     if (show.dubber) show.dubber.set.under = Number(slider.value) / 100;
   });
   // Option or Alt with a number says who is really speaking. Plain numbers belong to YouTube.
@@ -584,7 +613,7 @@
     event.preventDefault();
     event.stopImmediatePropagation();
     giveLine(person.id);
-  }, true);
+  }, { capture: true, signal: lifetime.signal });
 
   // ---- which line a correction is for ----
 
@@ -813,27 +842,50 @@
 
   // YouTube changes videos without reloading the page.
   function followPage() {
-    const video = videoOnPage();
-    if (video === show.video) return;
+    const before = media;
+    media = scan?.();
+    const video = site ? media.id : videoOnPage();
+    if (site && site.protectedVideo(media.video) && show.state !== "idle") {
+      show.dubber?.stop();
+      show = fresh(video);
+      show.problem = "This player uses protected or live media.";
+      draw();
+      return;
+    }
+    if (video === show.video && before?.video === media?.video && before?.signature === media?.signature) return;
     show.dubber?.stop();
-    const leftover = show.video ? written(panelRows()) : show.leftover;
+    const leftover = !site && show.video ? written(panelRows()) : show.leftover;
     show = fresh(video);
+    sourceLanguage.value = "";
     show.leftover = leftover;
     draw();
   }
 
-  chrome.runtime.onMessage?.addListener(message => {
+  function receive(message) {
+    if (site && message.type === "detachSite" && scope.pattern === message.pattern) {
+      show.dubber?.stop();
+      show = fresh("");
+      clearInterval(poll);
+      clearInterval(refresh);
+      lifetime.abort();
+      chrome.runtime.onMessage.removeListener(receive);
+      host.remove();
+      context?.close?.();
+      site.attached = false;
+      return;
+    }
     if (message.type !== "settingsChanged" || show.state === "idle") return;
     if (show.state === "reading") show = fresh(show.video);
     else end();
     show.problem = SWITCHED;
     draw();
-  });
+  }
+  chrome.runtime.onMessage?.addListener(receive);
 
   document.documentElement.appendChild(host);
-  document.addEventListener("yt-navigate-finish", followPage);
+  if (!site) document.addEventListener("yt-navigate-finish", followPage);
   followPage();
   draw();
-  setInterval(() => { followPage(); show.dubber?.tick(); drawNow(); }, 50);
-  setInterval(draw, 500);
+  const poll = setInterval(() => { followPage(); show.dubber?.tick(); drawNow(); }, 50);
+  const refresh = setInterval(draw, 500);
 })();

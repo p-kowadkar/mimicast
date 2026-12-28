@@ -33,6 +33,34 @@ def installed(voices=VOICES):
         return speech.MacSpeech()
 
 
+class WindowsTests(unittest.TestCase):
+    def test_voice_listing_and_plain_text_render_contract(self):
+        listing = [{"name":"Voice A", "culture":"en-US"}, {"name":"Voice B", "culture":"hi-IN"}]
+        with patch.object(sys, "platform", "win32"), patch("speech.subprocess.run") as run:
+            run.return_value.stdout = json.dumps(listing).encode()
+            local = speech.local_speech()
+        self.assertIsInstance(local, speech.WindowsSpeech)
+        hindi = local.select("hi")
+        body = hindi.request("नमस्ते! $(example)", "", "excited")
+        self.assertEqual(body["language_code"], "hi-IN")
+        self.assertNotIn(body["speaker"], local.voices)
+        def synthesize(args, stdin, gone):
+            self.assertNotIn("example", " ".join(args))
+            line = json.loads(stdin)
+            self.assertEqual(line["text"], body["text"])
+            self.assertEqual(line["name"], "Voice B")
+            self.assertGreater(line["rate"], 0)
+            self.output = Path(line["output"])
+            self.output.write_bytes(fake_sarvam.tone(.1, speech.RATE))
+        with patch("speech.render", side_effect=synthesize):
+            speech.check_wav(hindi.speak(body))
+        self.assertFalse(self.output.exists())
+
+    def test_missing_windows_voices_are_reported(self):
+        with patch("speech.subprocess.run", side_effect=OSError):
+            self.assertIn("Windows", speech.WindowsSpeech().error)
+
+
 class SpeechTest(unittest.TestCase):
     def test_discovery_is_stable_and_filters_effects_duplicates_and_languages(self):
         backend = installed()
