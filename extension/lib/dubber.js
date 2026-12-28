@@ -26,11 +26,35 @@
 
   // Combine fragments of one voice. Different speakers can start together.
   const TOGETHER = 0.15;
+  // One booking per real timestamp. Replies without one follow their predecessor
+  // in the same buffer, so pausing and seeking use the actual spoken durations.
+  function turnUnits(line) {
+    const units = [];
+    for (const [i, turn] of line.turns.entries()) {
+      let unit = units.at(-1);
+      if (!unit || (turn.start > unit.start && turn.start < line.end)) {
+        const start = turn.start >= line.start && turn.start < line.end ? turn.start : line.start;
+        if (unit) unit.end = unit.limit = start;
+        unit = { index: `${line.index}.${i}`, parent: line.index, start, end: line.end, text: "",
+          who: turn.who, mood: line.mood, revision: 0, merged: [], pieces: [] };
+        units.push(unit);
+      }
+      unit.pieces.push({ text: turn.text, who: turn.who });
+      unit.text += (unit.text ? " " : "") + turn.text;
+    }
+    return units;
+  }
+
   function group(lines) {
     const units = [];
     const bySpeaker = new Map();
     for (const line of lines) {
       if (!line.text) continue;
+      if (line.turns) {
+        units.push(...turnUnits(line));
+        bySpeaker.clear();
+        continue;
+      }
       const last = bySpeaker.get(line.who);
       if (last && line.start < last.start + TOGETHER) {
         last.text += ` ${line.text}`;
@@ -42,10 +66,11 @@
       }
     }
     // Fit each voice up to the next separate start, never the simultaneous voice.
+    units.sort((a, b) => a.start - b.start);
     let next = 0;
     for (const unit of units) {
       while (next < units.length && units[next].start < unit.start + TOGETHER) next++;
-      unit.room = (units[next]?.start ?? Infinity) - unit.start;
+      unit.room = Math.min(unit.limit ?? Infinity, units[next]?.start ?? Infinity) - unit.start;
     }
     return units;
   }
@@ -180,19 +205,37 @@
       const { video, trace } = this;
       const revision = unit.revision;
       const playing = () => !video.paused && !video.seeking && !video.ended;
-      const stamp = trace?.dispatch(unit, { media: video.currentTime, rate: video.playbackRate, playing: playing() });
+      let stamp;
       const mine = { state: "loading", tries };
       this.clips.set(unit, mine);
       const put = (clip) => { if (this.clips.get(unit) !== mine) return false; this.clips.set(unit, clip); return true; }; // unless it was corrected meanwhile
       try {
-        const { samples, rate, saved } = await this.getClip(unit, stamp);
-        const began = trace?.now();
-        const clean = Sound.trim(samples, rate);
-        const trim_ms = trace?.now() - began;
-        if (!clean.length) throw new Error("A clip came back silent.");
-        const kept = put({ state: "ready", samples: clean, rate, revision });
+        const clips = [];
+        let trim_ms = 0;
+        let made = 0;
+        for (const piece of unit.pieces || [unit]) {
+          const line = unit.pieces ? { ...unit, ...piece } : unit;
+          stamp = trace?.dispatch(line, { media: video.currentTime, rate: video.playbackRate, playing: playing() });
+          const { samples, rate, saved } = await this.getClip(line, stamp);
+          const began = trace?.now();
+          const clean = Sound.trim(samples, rate);
+          trim_ms += trace?.now() - began;
+          if (!clean.length) throw new Error("A clip came back silent.");
+          if (saved === false) {
+            made += piece.text.length;
+            if (unit.pieces) trace?.generated(stamp, piece.text.length);
+          }
+          clips.push({ samples: clean, rate, saved });
+          if (unit.pieces && (this.clips.get(unit) !== mine || !this.running)) {
+            trace?.ended("discarded", stamp, this.running ? "corrected" : "stopped");
+            return;
+          }
+        }
+        const { samples, rate } = Sound.sequence(clips, this.set.gap);
+        const saved = made ? false : clips[0].saved;
+        const kept = put({ state: "ready", samples, rate, revision });
         trace?.ready(stamp, unit, { lead: (unit.start - video.currentTime) / video.playbackRate, playing: playing(), saved,
-          trim_ms, length_ms: (clean.length / rate) * 1000 });
+          chars: made, trim_ms, length_ms: (samples.length / rate) * 1000 });
         if (!kept || !this.running) trace?.ended("discarded", stamp, kept ? "stopped" : "corrected");
       } catch (problem) {
         trace?.ended("failed", stamp);
@@ -222,7 +265,9 @@
       this.units = group(lines).map((unit) => {
         const before = old.get(unit.index);
         const same = before && before.who === unit.who && before.mood === unit.mood && before.text === unit.text && parts(before) === parts(unit);
-        if (same && !revoiced(unit)) return Object.assign(before, { room: unit.room });
+        const unchanged = same && (!unit.pieces || (unit.pieces.length === before.pieces?.length &&
+          unit.pieces.every((piece, i) => piece.text === before.pieces[i].text && piece.who === before.pieces[i].who)));
+        if (unchanged && !(unit.pieces || [unit]).some(revoiced)) return Object.assign(before, { room: unit.room });
         unit.revision = (this.revisions.get(unit.index) || 0) + 1;
         this.revisions.set(unit.index, unit.revision);
         this.trace?.corrected(unit);
@@ -281,7 +326,8 @@
     plan(unit) {
       const clip = this.clips.get(unit);
       const length = clip.samples.length / clip.rate;
-      const { speed, cut } = Sound.fit(length, unit.room - this.set.gap, this.set.fastest);
+      const gap = Math.min(this.set.gap, unit.room / 2);
+      const { speed, cut } = Sound.fit(length, unit.room - gap, this.set.fastest);
       return { speed, cut, lasts: length / speed - cut };
     }
 
@@ -343,12 +389,12 @@
       const at = Math.max(context.currentTime, heard - this.delay());
       const until = heard + (lasts - into) / rate;
       node.start(at, into / rate);
-      if (cut > 0.02) {
+      if (cut > 0.02 || (unit.limit && clip.buffer.duration > (lasts / rate))) {
         const end = until - this.delay();
         gain.gain.setValueAtTime(1, Math.max(at, end - 0.04));
         gain.gain.linearRampToValueAtTime(0, Math.max(at + 0.01, end));
         node.stop(Math.max(at + 0.01, end));
-        this.cut.add(unit.index);
+        if (cut > 0.02) this.cut.add(unit.index);
       }
       this.quiet.set(unit, this.quietFor(unit, lasts));
       const note = this.trace?.scheduled(unit, clip, { into, cut, speed: total, fit_ms, wait_ms: wait * 1000, rate });
@@ -437,7 +483,7 @@
         onTime: late.filter((ms) => ms <= 200).length, worst: late.length ? Math.max(...late) : 0,
         cut: this.cut.size, missed: this.missed.size, readyAhead: ready,
         detail: this.units.map((u) => ({
-          line: u.index + 1, at: u.start, text: u.text, who: u.who, mood: u.mood, ms: this.started.get(u.index) ?? null,
+          line: (u.parent ?? u.index) + 1, at: u.start, text: u.text, who: u.who, mood: u.mood, ms: this.started.get(u.index) ?? null,
           note: this.missed.has(u.index) ? "clip not ready in time" : this.cut.has(u.index) ? "end cut to fit" : "",
         })).filter((row) => row.ms !== null || row.note === "clip not ready in time"),
       };

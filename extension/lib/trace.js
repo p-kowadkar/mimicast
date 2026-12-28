@@ -104,15 +104,20 @@
       return { session_id: this.session, ...stamp };
     }
 
+    // Account for each generated part, even if a later request fails or the
+    // viewer changes the voice before this group is ready to play.
+    generated(stamp, chars) {
+      const key = `${stamp.cue_id}/${stamp.revision}`;
+      this.voiced.set(key, (this.voiced.get(key) || 0) + chars);
+      this.letters.voiced += chars;
+    }
+
     // One reply came back. `lead` is how long before its caption, in real seconds; below zero is too late.
     ready(stamp, unit, { lead, playing, saved, ...fields }) {
       const cue = stamp.generation === this.generation && this.cue(unit); // an old reply opens nothing new
       if (cue && cue.state === "requested") cue.state = "ready";
       if (playing && cue && this.leads.length < this.limit) this.leads.push(tidy(lead * 1000));
-      if (saved === false) {
-        this.voiced.set(`${stamp.cue_id}/${stamp.revision}`, unit.text.length);
-        this.letters.voiced += unit.text.length;
-      }
+      if (saved === false && !unit.pieces) this.generated(stamp, unit.text.length);
       if (!("first_ready" in this.stages)) this.stage("first_ready", stamp);
       this.mark("ready", { ...stamp, ...fields, ...(playing && { lead_ms: lead * 1000 }), playing, saved });
     }

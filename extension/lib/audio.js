@@ -93,7 +93,30 @@
     return { speed, cut: Math.max(0, length / speed - room) };
   }
 
-  const api = { readWav, trim, stretch, fit };
+  // Parts may come from voices with different sample rates.
+  function sequence(clips, gap) {
+    if (clips.length === 1) return clips[0];
+    const rate = Math.max(...clips.map((clip) => clip.rate));
+    const pause = Math.round(gap * rate);
+    const sizes = clips.map((clip) => Math.round(clip.samples.length * rate / clip.rate));
+    const samples = new Float32Array(sizes.reduce((n, size) => n + size, pause * (clips.length - 1)));
+    let at = 0;
+    for (const [i, clip] of clips.entries()) {
+      const input = clip.samples;
+      if (clip.rate === rate) samples.set(input, at);
+      else {
+        for (let j = 0; j < sizes[i]; j++) {
+          const pos = j * clip.rate / rate, left = Math.floor(pos);
+          const right = Math.min(left + 1, input.length - 1);
+          samples[at + j] = input[left] + (input[right] - input[left]) * (pos - left);
+        }
+      }
+      at += sizes[i] + pause;
+    }
+    return { samples, rate };
+  }
+
+  const api = { readWav, trim, stretch, fit, sequence };
   if (typeof module !== "undefined") module.exports = api;
   else root.MimicastAudio = api;
 })(globalThis);

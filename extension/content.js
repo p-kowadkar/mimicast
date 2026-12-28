@@ -230,6 +230,7 @@
       trace: { session_id: mine.trace.session, cue_id: "cast", generation: 0, revision: 0, attempt: 0 },
       provider, video: mine.video, title: mine.title, channel: mine.channel, again,
       lines: cues(mine.lines), original: cues(mine.original?.lines || []),
+      ...(mine.turnEdits && { parts: Object.fromEntries(mine.lines.filter((l) => l.parts).map((l) => [l.index, l.parts])) }),
     } });
     for (const start = Date.now(); reply.ok && reply.data.state === "working" && show === mine;) {
       mine.step = reply.data.step;
@@ -250,7 +251,14 @@
   function performed(mine) {
     return mine.lines.map((line) => {
       const [who, mood] = mine.cast?.lines[line.index] || [];
-      return { ...line, who, mood, text: mood === "sound" ? "" : line.text };
+      const keys = mine.turnEdits && mine.cast?.turn_keys?.[line.index];
+      const turns = keys && keys.length === line.parts?.length ? line.parts.map((part, i) => {
+        const key = keys[i];
+        const fixed = mine.cast.turns?.[line.index]?.[key];
+        const label = mine.cast.turn_labels?.[line.index]?.[key];
+        return { ...part, key, who: fixed ?? label ?? who, fixed: fixed != null };
+      }) : null;
+      return { ...line, who, mood, turns, text: mood === "sound" ? "" : line.text };
     });
   }
 
@@ -260,7 +268,9 @@
   function editCast(change) {
     const mine = show;
     if (!mine.cast || mine.state === "reading") return;
-    const key = "line" in change ? `line ${change.line}` : `voice ${change.who}`;
+    // Keep part, default and apply-to-all edits in order. They affect each other.
+    const key = change.turn || mine.cast.turn_keys?.[change.line] ? Symbol() :
+      "line" in change ? `line ${change.line}` : `voice ${change.who}`;
     mine.edits.delete(key);
     mine.edits.set(key, change);
     mine.saving ||= saveEdits(mine).finally(() => { mine.saving = null; });
@@ -272,7 +282,8 @@
     while (mine.edits.size) {
       const [key, change] = mine.edits.entries().next().value;
       mine.edits.delete(key);
-      const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...change } });
+      const guard = mine.cast.cast_id ? { cast_id: mine.cast.cast_id } : {};
+      const reply = await askHelper({ type: "castEdit", body: { provider, video: mine.video, ...guard, ...change } });
       if (reply.status === 409) {
         mine.edits.clear();
         return switched(mine);
@@ -331,7 +342,8 @@
       mine.trace.stage("helper_ready");
       // The provider is fixed here for the whole watch. A cast belongs to the voices it was made with.
       const { provider, model, local_voice, language_code } = helper.data;
-      const choice = `${provider} ${provider === "local" ? local_voice : model}`;
+      mine.turnEdits = helper.data.turn_edits === true;
+      const choice = `${provider} ${provider === "local" ? local_voice : model} ${mine.turnEdits}`;
       if (choice !== mine.choice) Object.assign(mine, { provider, choice, cast: null, castProblem: "", made: 0, saved: 0 });
       const language = language_code.split("-")[0]; // en-US and en-IN read the same captions
       if (file) {
@@ -372,7 +384,7 @@
   async function getClip(mine, line, stamp) {
     const { trace, provider } = mine;
     const asked = trace.now();
-    const reply = await askHelper({ type: "clip", body: { provider, video: mine.video, line: line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
+    const reply = await askHelper({ type: "clip", body: { provider, video: mine.video, line: line.parent ?? line.index, text: line.text, who: line.who, mood: line.mood, trace: stamp } });
     const back = trace.now();
     trace.mark("reply", { ...stamp, round_trip_ms: back - asked, helper_ms: reply?.helper_ms, saved: reply?.saved, status: reply?.status });
     const current = mine.trace === trace && mine.state === "on"; // not a late answer for a dub that has ended
@@ -423,7 +435,9 @@
     .cast button { font-size: 12px; padding: 3px 4px; border-radius: 6px; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cast button:hover, .on button:hover { background: #3d4049; }
     .new { font-style: italic; color: #c9c6be; }
-    .on { margin-top: 6px; }
+    .on { margin-top: 6px; max-height: 210px; overflow: auto; }
+    .on .scope { display: flex; gap: 5px; }
+    .on .scope button { flex: 1; color: #c9c6be; }
     .on button { display: block; width: 100%; font-size: 12px; padding: 4px 8px; margin-top: 4px; text-align: left; border-left: 3px solid transparent; }
     .on button[aria-pressed=true] { border-left-color: #f0b429; }
     .on span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -499,19 +513,26 @@
 
   // The line the viewer clicked, while it's still near, or null.
   function held() {
-    const line = show.picked !== null && show.dubber?.lines.find((l) => l.index === show.picked);
+    const line = show.picked !== null && show.dubber?.lines.find((l) => l.index === show.picked.index);
     const now = element()?.currentTime;
     if (line && now > line.start - 2 && now < Math.max(line.end, line.start + 2) + HELD) return line;
     show.picked = null;
     return null;
   }
-  const target = () => held() || show.dubber?.current() || null;
+  function target() {
+    const line = held();
+    if (!line) return show.dubber?.current() || null;
+    const turn = line.turns?.find((p) => p.key === show.picked.key);
+    return turn ? { ...line, who: turn.who, turn } : { ...line, all: show.picked.all };
+  }
 
   // `line` is what was on when the mouse went down, because the next one can begin before it comes up.
   function giveLine(who, line = target()) {
     if (!line || !show.dubber) return;
     show.picked = null;
-    if (show.dubber.lines.find((l) => l.index === line.index)?.who !== who || show.edits.has(`line ${line.index}`) || show.saving) editCast({ line: line.index, who });
+    if (line.turn) editCast({ turn: { line: line.index, key: line.turn.key }, who });
+    else if (line.all) editCast({ turn: { line: line.index, all: true }, who });
+    else if (line.turns || show.dubber.lines.find((l) => l.index === line.index)?.who !== who || show.edits.has(`line ${line.index}`) || show.saving) editCast({ line: line.index, who });
     drawNow();
   }
   let grabbed = null;
@@ -619,6 +640,34 @@
     return loose ? `Cast: ${people.length - 1} known, ${loose} lines without a speaker` : `Cast: ${people.length} voices`;
   }
 
+  function drawTurns(line, holding, chosen) {
+    const selected = chosen?.index === line.index;
+    function pick(parent, scope, text, key, all = false) {
+      const active = selected && chosen.turn?.key === key && !!chosen.all === all;
+      const button = make("button", parent, { type: "button" });
+      button.dataset.spot = `${line.index} ${scope}`;
+      button.setAttribute("aria-pressed", String(active));
+      make("span", button, { textContent: (holding && active ? "Held: " : "") + text });
+      button.addEventListener("click", () => {
+        show.picked = holding && active ? null : { index: line.index, key, all };
+        drawNow();
+      });
+      return button;
+    }
+    for (const [i, part] of line.turns.entries()) {
+      const button = pick(nowOn, i, `${i + 1}. ${nameOf(part.who)}${part.fixed ? " (edited)" : ""}`, part.key);
+      button.dataset.turn = i;
+      make("span", button, { textContent: part.text, title: part.text });
+    }
+    const scope = make("div", nowOn, { className: "scope" });
+    pick(scope, "default", `Default: ${nameOf(line.who)}`).dataset.default = "";
+    pick(scope, "all", "Apply to all", undefined, true).dataset.all = "";
+    if (selected) make("p", nowOn, { className: "shared", textContent: chosen.all
+      ? "Choose a speaker to replace every part, including individual edits."
+      : chosen.turn ? "Choose a speaker for this part only."
+        : "Pick a part first, or choose a default speaker for all unedited parts." });
+  }
+
   // The lines on now, one button each. Runs often, so it only touches the page when something changed.
   let drawn = null;
   let shown = null;
@@ -628,31 +677,35 @@
     const hold = chosen && held();
     const lines = show.cast ? show.dubber?.speaking() || [] : [];
     if (hold && !lines.some((l) => l.index === hold.index)) lines.unshift(hold);
-    const key = JSON.stringify([lines.map((l) => [l.index, l.who, l.mood]), chosen?.index, !!hold, !!show.dubber]);
+    const key = JSON.stringify([lines.map((l) => [l.index, l.who, l.mood]), chosen?.index, show.picked, !!show.dubber]);
     if (key === shown) return;
     shown = key;
     for (const row of castList.children) {
-      row.className = lines.some((l) => l.who === row.dataset.who) ? "who now" : "who";
+      row.className = lines.some((l) => l.turns ? l.turns.some((p) => p.who === row.dataset.who) : l.who === row.dataset.who) ? "who now" : "who";
       row.querySelector("button").setAttribute("aria-pressed", String(chosen?.who === row.dataset.who));
     }
     redraw(nowOn, () => {
       nowOn.replaceChildren();
       for (const line of lines) {
         const holding = hold?.index === line.index;
+        if (line.turns) {
+          drawTurns(line, holding, chosen);
+          continue;
+        }
         const button = make("button", nowOn, { type: "button", title: holding ? "Click to let go of this line" : "Click to hold on to this line" });
         button.dataset.spot = button.dataset.line = line.index;
         button.setAttribute("aria-pressed", String(line.index === chosen?.index));
         make("span", button, { textContent: `${holding ? "Held: " : ""}${nameOf(line.who)}${line.parts ? ", whole caption" : ""}` });
         if (!line.parts) make("span", button, { textContent: line.text });
         for (const { name, text } of line.parts || []) make("span", button, { className: "part", textContent: `${name || "–"}${name ? ":" : ""} ${text}` });
-        button.addEventListener("click", () => { show.picked = holding ? null : line.index; drawNow(); });
+        button.addEventListener("click", () => { show.picked = holding ? null : { index: line.index }; drawNow(); });
       }
-      if (lines.some((l) => l.parts && l.index === chosen?.index)) {
+      if (lines.some((l) => l.parts && !l.turns && l.index === chosen?.index)) {
         make("p", nowOn, { className: "shared", textContent: "This caption marks more than one speaker. They share one voice for now, so your choice changes all of it." });
       }
       if (!lines.length && show.dubber && show.cast) make("p", nowOn, { textContent: "No line right now." });
     });
-    const names = [...new Set(lines.map((l) => nameOf(l.who)))].join(" + ");
+    const names = [...new Set(lines.flatMap((l) => (l.turns || [l]).map((p) => nameOf(p.who))))].join(" + ");
     castTitle.textContent = !lines.length ? castSummary() : `Now: ${names}${show.provider === "sarvam" ? `, ${chosen.mood}` : ""}`; // Local has no moods
   }
 

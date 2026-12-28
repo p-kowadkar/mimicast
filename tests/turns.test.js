@@ -183,14 +183,18 @@ test("line breaks in the transcript panel's own rows mark parts too, and what's 
   assert.equal(helper.to("/cast")[0].body.lines[0].text, "MIRA: Where is it?TOMAS: Gone.");
 });
 
-// What giving each part its own speaker would need, checked against the real helper on a free port.
-test("the 0.4.0 helper and parts of a caption", async (t) => {
+// Real helper, independent page instances and synthetic waveforms on a free port.
+test("part edits, playback and compatibility on a real helper", async (t) => {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), "mimicast-"));
   const start = `import sys; sys.path.insert(0, ${JSON.stringify(path.join(ROOT, "helper"))}); import helper
+sys.path.insert(0, ${JSON.stringify(__dirname)})
+import fake_sarvam
 class Voices:
     voices = {"one": {}, "two": {}}
     def require(self, voice): return voice
-    def status(self, default): return {"local_voices": [{"id": "one", "name": "One"}, {"id": "two", "name": "Two"}]}
+    def request(self, text, voice): return {"text": text, "speaker": voice, "model": "test", "language_code": "en-US"}
+    def speak(self, body): return fake_sarvam.tone(.35, 16000)
+    def status(self, default): return {"local_available": True, "local_voices": [{"id": "one", "name": "One"}, {"id": "two", "name": "Two"}]}
 s = helper.make_server(0, "", "parts-test", local=Voices()); print("port", s.server_address[1]); s.serve_forever()`;
   const child = spawn("python3", ["-B", "-c", start], { env: { ...process.env, PYTHONUNBUFFERED: "1", MIMICAST_DATA: data, MIMICAST_CONFIG: path.join(data, "config.json"), MIMICAST_API_URL: "http://127.0.0.1:9" } });
   t.after(() => { child.kill(); fs.rmSync(data, { recursive: true, force: true }); });
@@ -216,6 +220,120 @@ s = helper.make_server(0, "", "parts-test", local=Voices()); print("port", s.ser
   assert.deepEqual((await cast()).data.lines["0"], ["0", "neutral"], "and changes nothing");
 
   const hazard = await ask("/cast/edit", { line: 0, part: 1, who: "1" });
-  assert.equal(hazard.status, 200);
-  assert.deepEqual(hazard.data.lines["0"], ["1", "neutral"], "an extra field on today's request would quietly change the whole caption");
+  assert.equal(hazard.status, 400, "mixed scopes must not change the whole caption");
+  assert.deepEqual((await cast()).data.lines["0"], ["0", "neutral"]);
+
+  const startPage = async (video, input) => {
+    const p = youtube({ port, token: "parts-test", video });
+    t.after(() => p.close());
+    p.choose("script.json3", input);
+    await until(() => /[1-9]\d* ready ahead/.test(p.text()), 6000, "fresh audio");
+    p.element.currentTime = 1.1;
+    await until(() => p.panel().querySelectorAll(".on button[data-turn]").length === 2, 1200, "independent buttons");
+    return p;
+  };
+  const clips = (page) => page.sent.filter((m) => m.type === "clip").map((m) => [m.body.line, m.body.who, m.body.text]);
+  const buttons = (page) => [...page.panel().querySelectorAll(".on button[data-turn]")];
+  const assign = async (page, selector, who) => {
+    page.panel().querySelector(selector).click();
+    const sent = page.sent.length;
+    page.panel().querySelector('.who[data-who="' + who + '"] button').click();
+    const m = await until(() => page.sent.slice(sent).find((m) => m.type === "castEdit"), 1500, "edit");
+    await wait(170);
+    return m.body;
+  };
+  const input = file(TWO, "MIRA: Later.");
+  const p = await startPage("untimed", input);
+  const initial = clips(p);
+  assert.ok(initial.some(([i, id, text]) => i === 0 && id === "1" && text === "Where is it?"));
+  assert.ok(initial.some(([i, id, text]) => i === 0 && id === "2" && text === "Gone."));
+  const body = await assign(p, ".on [data-turn='1']", "1");
+  assert.equal(body.turn.line, 0);
+  assert.equal(body.line, undefined);
+  assert.ok(body.turn.key);
+  assert.match(buttons(p)[1].textContent, /MIRA/);
+  const q = await startPage("untimed", input);
+  assert.match(buttons(q)[1].textContent, /MIRA/, "edit survives reload");
+  const normal = await assign(q, ".on [data-default]", "2");
+  assert.equal(normal.line, 0);
+  assert.match(buttons(q)[0].textContent, /TOMAS/);
+  assert.match(buttons(q)[1].textContent, /MIRA/, "default leaves individual edits alone");
+  const all = await assign(q, ".on [data-all]", "2");
+  assert.deepEqual({ ...all.turn }, { line: 0, all: true });
+  assert.ok(buttons(q).every((b) => b.textContent.includes("TOMAS")));
+  const r = await startPage("untimed", input);
+  assert.ok(buttons(r).every((b) => b.textContent.includes("TOMAS")), "apply to all survives reload");
+  const timed = await startPage("timed", json3({ utf8: "<v Mira>Late? <v" }, { utf8: " Tomas>Very.", tOffsetMs: 1400 }));
+  assert.deepEqual(clips(timed), [[0, "1", "Late?"], [0, "2", "Very."]]);
+  timed.element.currentTime = 0;
+  timed.play();
+  await until(() => timed.sounds.length === 2, 3000, "second timestamp");
+  assert.ok(Math.abs(timed.sounds[0] - 1) < .06);
+  assert.ok(Math.abs(timed.sounds[1] - 2.4) < .06);
+  const trace = await timed.timings();
+  assert.doesNotMatch(trace, /Mira|Tomas|Late\?|Very\./);
+  assert.ok(!trace.includes(body.turn.key));
+});
+
+// Voice-marked captions share the parent ID at the helper, but not a booking.
+const { Dubber, group } = require("../extension/lib/dubber.js");
+const { sequence } = require("../extension/lib/audio.js");
+const { Trace } = require("../extension/lib/trace.js");
+const voiceLine = (second, start) => ({ index: 0, start: 1, end: 4, text: "Yes. No.", turns: [
+  { text: "Yes.", who: "1" }, { text: "No.", who: second, start },
+] });
+
+test("untimed replies retain their order and pitch across sample rates", () => {
+  const a = { samples: new Float32Array(800).fill(.25), rate: 8000 };
+  const b = { samples: new Float32Array(3200).fill(-.5), rate: 16000 };
+  const joined = sequence([a, b], .04);
+  assert.equal(joined.rate, 16000);
+  assert.equal(joined.samples.length, 5440);
+  assert.ok(joined.samples.subarray(0, 1600).every((v) => v === .25));
+  assert.ok(joined.samples.subarray(1600, 2240).every((v) => v === 0));
+  assert.ok(joined.samples.subarray(2240).every((v) => v === -.5));
+});
+
+test("timed replies constrain long speech and survive coincident, unrelated cues", () => {
+  const lines = [voiceLine("1", 1.12), { index: 1, start: 1, end: 2, who: "1", text: "Hello." }];
+  const units = group(lines);
+  assert.deepEqual(units.map((u) => u.index), ["0.0", 1, "0.1"]);
+  const player = new Dubber({ lines });
+  const first = player.units[0];
+  player.clips.set(first, { samples: new Float32Array(16000), rate: 16000 });
+  const plan = player.plan(first);
+  assert.ok(plan.cut > .5);
+  assert.ok(plan.lasts > 0 && plan.lasts < .12);
+  assert.equal(group([voiceLine("2", 1)]).length, 1, "coarse equal times stay sequential");
+});
+
+test("untimed replies ignore a superseded voice even if its audio arrives last", async () => {
+  const trace = new Trace({ session: "late" });
+  const requests = [];
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  const dubber = new Dubber({
+    lines: [voiceLine("2")], video: { currentTime: 0, playbackRate: 1 }, context: { currentTime: 0 }, trace,
+    getClip: async ({ who }) => {
+      requests.push(who);
+      if (who === "2") await blocked;
+      return { samples: new Float32Array(800).fill(Number(who) / 4), rate: 8000, saved: false };
+    },
+  });
+  dubber.running = true;
+  const old = dubber.units[0];
+  const stale = dubber.fetch(old, 0);
+  await wait(0);
+  dubber.assign([voiceLine("3")]);
+  const current = dubber.units[0];
+  assert.notEqual(old, current);
+  await dubber.fetch(current, 0);
+  release();
+  await stale;
+  assert.deepEqual(requests, ["1", "2", "1", "3"]);
+  assert.equal(dubber.clips.has(old), false);
+  assert.equal(dubber.clips.get(current).samples.at(-1), .75);
+  assert.equal(dubber.loading, 0);
+  assert.equal(trace.summary().cues.stale_starts, 0);
+  assert.equal(trace.summary().letters.voiced, 14, "include new speech discarded before playback");
 });
