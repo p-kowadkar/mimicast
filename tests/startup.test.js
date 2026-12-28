@@ -233,6 +233,16 @@ test("on the page", { concurrency: true }, async (t) => {
     assert.equal(page.state.requests.length, 1);
   });
 
+  check("a reply that never comes doesn't hold up the transcript once another was empty", async (t) => {
+    const early = open(t, { empty: true, captionsOn: true, stuck: [2], transcript: { rows: ROWS } });
+    const first = open(t, { empty: true, stuck: [1], transcript: { rows: ROWS } });
+    await wait(200);
+    early.press();
+    first.press();
+    await until(() => /\(transcript panel\)/.test(early.text()), 2600, early.text());
+    await until(() => /\(transcript panel\)/.test(first.text()), 3000, first.text());
+  });
+
   check("an empty reply from before the click counts", async (t) => {
     const page = open(t, { empty: true, captionsOn: true, transcript: { rows: ROWS } });
     await wait(200);

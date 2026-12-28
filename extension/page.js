@@ -95,7 +95,8 @@
 
   // Gets one track by having the player load it, then puts the viewer's caption setting back.
   // An empty reply is an answer too, so the next try starts right after it. YouTube can send nothing but
-  // empty ones, so `blank` hears about the second, and can look elsewhere while the slower tries go on here.
+  // empty ones, so content.js hears about the second, or about one and then silence, and can look elsewhere
+  // while the slower tries go on here.
   const ENOUGH = 2;
   let turn = Promise.resolve();
   let unneeded = null; // the load that content.js no longer needs
@@ -120,6 +121,8 @@
     ];
     if (empty()) tries.shift(); // choosing a track that's already showing asks for nothing; the second try always asks
     let told = false;
+    let silent = false; // whether a try got no answer at all
+    const say = () => { if (!told && !once) { told = true; tell({ type: "blank", id }); } };
     for (const step of tries) {
       while (player()?.classList.contains("ad-showing") && !over()) await pause(500);
       if (currentVideo() !== video) return null;
@@ -127,12 +130,15 @@
       const had = empty();
       step();
       // A slow reply is worth waiting for: asking again would throw it away and start over.
-      for (let i = 0; (i < 30 || (i < 100 && asking.get(name) > 0)) && !has() && !over() && (told || empty() === had); i++) await pause(50);
+      for (let i = 0; (i < 30 || (i < 60 && asking.get(name) > 0)) && !has() && !over() && (told || empty() === had); i++) {
+        await pause(50);
+        if (i === 28 && empty()) say(); // still waiting here, but no longer holding anyone up
+      }
       if (has()) break;
-      if (!told && empty() > had && empty() >= ENOUGH) {
+      if (empty() === had) silent = true;
+      if (empty() >= ENOUGH || (empty() && silent)) {
         if (once) break;
-        told = true;
-        tell({ type: "blank", id });
+        say();
       }
     }
     set(before?.languageCode ? before : {});
