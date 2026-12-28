@@ -415,9 +415,9 @@
     details { margin-top: 10px; border-top: 1px solid #34363e; padding-top: 8px; }
     summary { cursor: pointer; }
     .cast { max-height: 210px; overflow: auto; margin-top: 6px; }
-    .who { display: grid; grid-template-columns: 18px 1fr 124px; align-items: center; gap: 6px; padding: 3px 4px; border-radius: 6px; font-size: 12px; }
+    .who { display: grid; grid-template-columns: 14px 1fr 98px; align-items: center; gap: 4px; padding: 3px 4px; border-radius: 6px; font-size: 12px; }
     .who.now { background: #34363e; }
-    .cast button { font-size: 12px; padding: 3px 6px; border-radius: 6px; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .cast button { font-size: 12px; padding: 3px 4px; border-radius: 6px; background: none; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .cast button:hover, .on button:hover { background: #3d4049; }
     .new { font-style: italic; color: #c9c6be; }
     .on { margin-top: 6px; }
