@@ -2,6 +2,8 @@
 import json
 import threading
 from collections import OrderedDict
+from contextlib import contextmanager
+from weakref import WeakValueDictionary
 
 import shared  # noqa: F401  (puts the helper on the path)
 from shared import Problem
@@ -29,9 +31,8 @@ class Cast:
             return picked
         if who not in self.people:
             return names[0]
-        # The first voice reads the lines nobody could be matched to, so people share the others.
-        others = names[1:] or names
-        return others[self.people.index(who) % len(others)]
+        # Use the default voice last, before the first known speaker has to share.
+        return names[(self.people.index(who) + 1) % len(names)]
 
     def choose(self, who, language, voice, voices):
         if who not in self.people:
@@ -50,6 +51,8 @@ class Speech:
         self.slots = threading.BoundedSemaphore(AT_ONCE)
         self.lock = threading.Lock()
         self.saved = OrderedDict()
+        self.pending = WeakValueDictionary()
+        self.generation = 0
         self.size = self.made = self.reused = 0
 
     def languages(self):
@@ -64,6 +67,19 @@ class Speech:
     def choices(self, language):
         return {key: f"{name} ({region})" for key, (name, region, _) in self.backend(language).voices.items()}
 
+    @staticmethod
+    @contextmanager
+    def turn(lock, gone):
+        while not lock.acquire(timeout=.1):
+            if gone and gone():
+                raise Cancelled
+        try:
+            if gone and gone():
+                raise Cancelled
+            yield
+        finally:
+            lock.release()
+
     def say(self, language, text, voice, mood="neutral", room=None, gone=None):
         """WAV bytes. Memory only, and nothing is made for a listener who has left."""
         backend = self.backend(language)
@@ -71,31 +87,30 @@ class Speech:
             body = backend.request(text, voice, mood, room)
             key = json.dumps(body, sort_keys=True)
             with self.lock:
-                if key in self.saved:
-                    self.saved.move_to_end(key)
-                    self.reused += 1
-                    return self.saved[key]
-            while not self.slots.acquire(timeout=.1):
-                if gone and gone():
-                    raise Cancelled
-            try:
-                if gone and gone():
-                    raise Cancelled
-                audio = backend.speak(body, gone=gone)
-            finally:
-                self.slots.release()
+                generation = self.generation
+                lock = self.pending.setdefault((generation, key), threading.Lock())
+            # Identical requests share a render. Waiting for it consumes no synthesis slot.
+            with self.turn(lock, gone):
+                with self.lock:
+                    if generation == self.generation and key in self.saved:
+                        self.saved.move_to_end(key)
+                        self.reused += 1
+                        return self.saved[key]
+                with self.turn(self.slots, gone):
+                    audio = backend.speak(body, gone=gone)
+                with self.lock:
+                    self.made += 1
+                    if generation == self.generation:
+                        self.saved[key] = audio
+                        self.size += len(audio)
+                        while self.size > KEEP_BYTES:
+                            self.size -= len(self.saved.popitem(last=False)[1])
+                return audio
         except SpeechError as error:
             raise Problem(error.status, str(error)) from None
-        with self.lock:
-            self.made += 1
-            if key not in self.saved:
-                self.saved[key] = audio
-                self.size += len(audio)
-            while self.size > KEEP_BYTES:
-                self.size -= len(self.saved.popitem(last=False)[1])
-        return audio
 
     def clear(self):
         with self.lock:
+            self.generation += 1
             self.saved.clear()
             self.size = 0

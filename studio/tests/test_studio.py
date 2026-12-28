@@ -3,6 +3,7 @@ import json
 import sys
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -164,7 +165,49 @@ class WatchTest(unittest.TestCase):
             watch.window(0, HOP, np.ones(WINDOW, "float32"))
 
 
+class ConcurrentSpeechTest(unittest.TestCase):
+    def setUp(self):
+        self.speech = Speech(FakeSystem())
+        self.voice = self.speech.backend("en")
+        self.started, self.resume = threading.Event(), threading.Event()
+        original = self.voice.speak
+        def blocked(body, gone):
+            self.started.set()
+            if not self.resume.wait(3):
+                raise TimeoutError
+            return original(body, gone)
+        self.voice.speak = blocked
+
+    def test_late_speech_cannot_refill_a_cleared_session(self):
+        with ThreadPoolExecutor(1) as pool:
+            audio = pool.submit(self.speech.say, "en", "Hello.", "a")
+            self.assertTrue(self.started.wait(2))
+            self.speech.clear()
+            self.resume.set()
+            audio.result()
+        self.assertEqual(self.speech.size, 0)
+        self.assertFalse(self.speech.saved)
+
+    def test_simultaneous_requests_share_the_render(self):
+        with ThreadPoolExecutor(3) as pool:
+            first = pool.submit(self.speech.say, "en", "Hello.", "a")
+            self.assertTrue(self.started.wait(2))
+            second = pool.submit(self.speech.say, "en", "Hello.", "a")
+            other = pool.submit(self.speech.say, "en", "Hello.", "b")
+            self.resume.set()
+            self.assertEqual(first.result(), second.result())
+            self.assertNotEqual(first.result(), other.result())
+        self.assertEqual(len(self.voice.spoken), 2)
+        self.assertEqual(self.speech.reused, 1)
+
+
 class CastTest(unittest.TestCase):
+    def test_all_installed_voices_are_available_to_known_people(self):
+        cast = Cast()
+        cast.join("Jo")
+        cast.join("Mina")
+        self.assertEqual([cast.voice(w, "en", {"a": 0, "b": 0}) for w in cast.people], ["b", "a"])
+
     def test_identity_survives_a_language_with_one_voice(self):
         cast = Cast()
         for who in ("Mina", "Jo"):
