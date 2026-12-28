@@ -6,7 +6,7 @@ Watch a captioned YouTube video with an English dub generated on your Mac. Mimic
 
 I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
 
-**Version 0.4.0** lets you correct a single line in the Cast panel, even when two speakers talk at once. Local uses caption labels and your edits. Automatic speaker recognition is still a separate [experiment](benchmarks/README.md#returning-speakers).
+**Version 0.4.1** shows the parts of a caption in **Cast** when the subtitles mark a change of speaker. Local uses caption labels and your corrections. Automatic recognition from sound is still a separate [experiment](benchmarks/README.md#speaker-profiles-and-changes-inside-a-caption).
 
 | Checked | How |
 |-|-|
@@ -72,6 +72,8 @@ Local looks for a speaker label such as `[Mina]` or `JO:` in the dub captions or
 4. Rewind to hear the change. A line already playing finishes in the original voice. To change a character’s voice across all their lines, use the menu beside their name.
 
 **Cast again** keeps Local corrections for the same video and exact caption tracks. A transcript with different line breaks gets its own cast. Switching back restores your edits. With Sarvam, casting again can reassign corrected lines and use credit.
+
+If one caption contains two people, **Cast** can show their lines separately. Mimicast looks for clues such as two names on separate rows or WebVTT voice tags. It skips the recognized labels when reading the lines aloud. **Whole caption** means both parts still play in one voice and your correction applies to both. Plain line wrapping, missing punctuation or missing labels can leave a change undetected.
 
 When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
 
