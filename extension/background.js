@@ -1,5 +1,10 @@
-// The only part that calls the helper for the page. YouTube's own scripts never see the token.
+// Only the extension calls the helper. The page never sees the pairing token.
 importScripts("lib/helper.js");
+importScripts("lib/sites.js");
+if (chrome.scripting) {
+  chrome.permissions.onRemoved.addListener(() => MimicastSites.reconcile());
+  chrome.runtime.onStartup.addListener(() => MimicastSites.reconcile());
+}
 
 chrome.storage.local.setAccessLevel?.({ accessLevel: "TRUSTED_CONTEXTS" });
 
@@ -13,6 +18,12 @@ const running = new Map(); // ticket -> a clip request that can still be called 
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.id !== chrome.runtime.id) return false;
+  if (message.type === "checkSite") {
+    const site = MimicastSites.scope(sender.url);
+    if (!site || sender.frameId !== 0 || message.pattern !== site.pattern) return false;
+    MimicastSites.allowed(site).then(respond, () => respond(false));
+    return true;
+  }
   if (message.type === "clipCancel") {
     running.get(message.ticket)?.abort(); // closes the connection, which is how the helper finds out
     return false;
@@ -20,6 +31,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   const asks = {
     status: ["/status", undefined],
     clip: ["/clip", message.body],
+    translate: ["/translate", message.body],
     cast: ["/cast", message.body],
     castState: [`/cast?video=${encodeURIComponent(message.video)}&provider=${encodeURIComponent(message.provider)}`, undefined],
     castEdit: ["/cast/edit", message.body],

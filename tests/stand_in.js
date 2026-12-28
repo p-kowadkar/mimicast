@@ -47,6 +47,11 @@ class StandIn {
       provider: this.provider, local_available: !error, local_error: error, local_voices: this.voices, local_voice: this.local_voice,
       sarvam_language_code: this.sarvam_language_code,
     };
+    if (this.local_languages) {
+      all.local_languages = this.local_languages;
+      all.local_language = this.local_language;
+      if (this.provider === "local") all.language_code = this.local_language;
+    }
     if (this.old) for (const name of ["provider", "local_available", "local_error", "local_voices", "local_voice", "sarvam_language_code"]) delete all[name];
     return all;
   }
@@ -106,6 +111,10 @@ class StandIn {
     }
     if (!said) return send(400, { error: "The request didn't name a provider." });
     if (said !== this.provider) return send(409, { error: "The helper is set to another provider." });
+    if (url.pathname === "/translate" && this.translate) {
+      const result = await this.translate(body);
+      return result.error ? send(422, result) : send(200, result);
+    }
     if (url.pathname === "/cast") return send(200, request.method === "POST" ? this.read(body) : this.cast(url.searchParams.get("video")));
     if (url.pathname === "/cast/edit") {
       const cast = this.casts.get(`${this.provider} ${body.video}`);

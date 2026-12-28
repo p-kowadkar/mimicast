@@ -2,9 +2,10 @@
   "manifest_version": 3,
   "name": "Mimicast",
   "version": "0.5.0",
-  "description": "Dubs captioned YouTube videos as you watch. Each line is voiced shortly before its caption.",
+  "description": "Dub captioned YouTube videos and HTML5 players on sites you enable. Use installed voices and optional offline translation.",
   "minimum_chrome_version": "116",
-  "permissions": ["storage"],
+  "permissions": ["storage", "activeTab", "scripting"],
+  "optional_host_permissions": ["https://*/*", "http://*/*"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_popup": "popup.html", "default_title": "Mimicast settings" },
@@ -17,7 +18,7 @@
     },
     {
       "matches": ["https://www.youtube.com/*"],
-      "js": ["lib/captions.js", "lib/audio.js", "lib/trace.js", "lib/dubber.js", "content.js"],
+      "js": ["lib/captions.js", "lib/languages.js", "lib/audio.js", "lib/trace.js", "lib/dubber.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

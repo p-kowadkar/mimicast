@@ -33,6 +33,34 @@ def installed(voices=VOICES):
         return speech.MacSpeech()
 
 
+class WindowsTests(unittest.TestCase):
+    def test_voice_listing_and_plain_text_render_contract(self):
+        listing = [{"name":"Voice A", "culture":"en-US"}, {"name":"Voice B", "culture":"hi-IN"}]
+        with patch.object(sys, "platform", "win32"), patch("speech.subprocess.run") as run:
+            run.return_value.stdout = json.dumps(listing).encode()
+            local = speech.local_speech()
+        self.assertIsInstance(local, speech.WindowsSpeech)
+        hindi = local.select("hi")
+        body = hindi.request("नमस्ते! $(example)", "", "excited")
+        self.assertEqual(body["language_code"], "hi-IN")
+        self.assertNotIn(body["speaker"], local.voices)
+        def synthesize(args, stdin, gone):
+            self.assertNotIn("example", " ".join(args))
+            line = json.loads(stdin)
+            self.assertEqual(line["text"], body["text"])
+            self.assertEqual(line["name"], "Voice B")
+            self.assertGreater(line["rate"], 0)
+            self.output = Path(line["output"])
+            self.output.write_bytes(fake_sarvam.tone(.1, speech.RATE))
+        with patch("speech.render", side_effect=synthesize):
+            speech.check_wav(hindi.speak(body))
+        self.assertFalse(self.output.exists())
+
+    def test_missing_windows_voices_are_reported(self):
+        with patch("speech.subprocess.run", side_effect=OSError):
+            self.assertIn("Windows", speech.WindowsSpeech().error)
+
+
 class SpeechTest(unittest.TestCase):
     def test_discovery_is_stable_and_filters_effects_duplicates_and_languages(self):
         backend = installed()
@@ -302,6 +330,40 @@ class ProviderTest(unittest.TestCase):
             return json.loads(data)
         finally:
             conn.close()
+
+    def test_language_change_reuses_identity_and_restores_voice_and_clip(self):
+        self.assertIn("fr", self.ask("/status")["local_languages"])
+        self.ask("/settings", {"local_language": "xx"}, 400)
+        en = self.ask("/status")["local_voices"][1]["id"]
+        body = dict(script("JANE: Hi.", "Again."), provider="local")
+        view = self.ask("/cast", body)
+        who = view["lines"]["0"][0]
+        edit = dict(video="episode", provider="local", who=who)
+        self.ask("/cast/edit", dict(edit, line=1))
+        self.ask("/cast/edit", dict(edit, voice=en))
+        line = dict(self.line, who=who)
+        self.assertEqual(self.ask("/clip", line)[1], "0")
+        fr = self.ask("/settings", {"local_language": "fr"})
+        self.assertEqual(fr["language_code"], "fr")
+        self.ask("/clip", line, 409)
+        self.ask("/settings", {"local_voice": en}, 400)
+        self.assertEqual(self.ask("/cast", body)["lines"]["1"][0], who)
+        self.assertEqual(self.ask("/clip", dict(line, target="fr"))[1], "0")
+        self.assertEqual(self.local.speak.call_args.args[0]["language_code"], "fr-FR")
+        self.ask("/settings", {"local_language": "en"})
+        self.assertEqual(self.ask("/clip", line)[1], "1")
+        self.assertEqual(self.server.local_casts.part("episode", who)["speaker"], en)
+
+    def test_translate_is_local_and_rejects_stale_or_invalid_requests(self):
+        body = dict(source="ja", target="en", texts=["行くよ。"])
+        with patch.object(helper.languages, "_batch", return_value=["Let's go."]) as batch:
+            self.assertEqual(self.ask("/translate", body)["texts"], ["Let's go."])
+            self.ask("/translate", dict(body, target="fr"), 409)
+            self.ask("/translate", dict(body, texts=["a"] * 33), 400)
+            self.ask("/translate", dict(body, texts=[None]), 422)
+            self.ask("/settings", {"provider": "sarvam"})
+            self.ask("/translate", body, 409)
+            batch.assert_called_once()
 
     def test_turn_contract(self):
         self.assertTrue(self.ask("/status")["turn_edits"])

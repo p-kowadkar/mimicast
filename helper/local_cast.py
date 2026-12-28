@@ -8,7 +8,7 @@ from collections import Counter
 import casting
 import turns
 from cast_store import CastFiles
-from speech import SpeechError
+from speech import SpeechError, selected_backend
 
 SOUND_LABELS = {
     "music", "applause", "laughter", "sighs", "laughs", "gasps", "screams",
@@ -88,6 +88,10 @@ class LocalCasts(CastFiles):
         super().__init__(folder / "local")
         self.speech, self.config = speech, config
 
+    def voice_key(self, who, config):
+        language = config.get("local_language", "en")
+        return who if language == "en" else f"{language}:{who}"
+
     def version_path(self, video, mark):
         if not isinstance(mark, str) or not re.fullmatch(r"[0-9a-f]{64}", mark):
             raise SpeechError(500, "The local cast has an invalid caption identifier.")
@@ -97,7 +101,8 @@ class LocalCasts(CastFiles):
         video = body["video"]
         mark = hashlib.sha256(json.dumps([body["lines"], body["original"]], sort_keys=True).encode()).hexdigest()
         with self.lock:
-            self.speech.require(self.config()["local_voice"])
+            config = self.config()
+            selected_backend(self.speech, config).require(config["local_voice"])
             cast = self.saved(video)
             hit = bool(cast and cast["mark"] == mark)
             current = None
@@ -151,8 +156,10 @@ class LocalCasts(CastFiles):
         turns.register(cast, parts, speaker)
 
     def render(self, cast):
-        default = self.speech.require(self.config()["local_voice"])
-        choices = [default] + [key for key in self.speech.voices if key != default]
+        config = self.config()
+        speech = selected_backend(self.speech, config)
+        default = speech.require(config["local_voice"])
+        choices = [default] + [key for key in speech.voices if key != default]
         count = Counter(who for who, _ in cast["lines"].values())
         turns.count_parts(cast, count, cast["lines"])
         names = dict(cast["names"])
@@ -161,10 +168,10 @@ class LocalCasts(CastFiles):
             names[f"u{len(names)}"] = f"Speaker {len(names) + 1}"
         people = []
         for i, (who, name) in enumerate(sorted(names.items(), key=lambda pair: pair[0] != "0")):
-            voice = cast["voices"].get(who, choices[i % len(choices)])
+            voice = cast["voices"].get(self.voice_key(who, config), choices[i % len(choices)])
             people.append({"id": who, "name": name, "voice": voice, "lines": count[who]})
         return {"state": "done", "series": cast["series"], "characters": people, "lines": cast["lines"],
-                "voices": self.speech.status(default)["local_voices"], "rupees": 0, **turns.view(cast)}
+                "voices": speech.status(default)["local_voices"], "rupees": 0, **turns.view(cast)}
 
     def view(self, video):
         with self.lock:
@@ -183,9 +190,10 @@ class LocalCasts(CastFiles):
             cast["names"][who] = person["name"]
             if "voice" in body:
                 voice = body["voice"]
-                if not isinstance(voice, str) or voice not in self.speech.voices:
+                config = self.config()
+                if not isinstance(voice, str) or voice not in selected_backend(self.speech, config).voices:
                     raise SpeechError(400, "Choose an installed local voice.")
-                cast["voices"][who] = voice
+                cast["voices"][self.voice_key(who, config)] = voice
             elif line is not None:
                 cast["lines"][line][0] = who
                 cast.setdefault("fixed", {})[line] = who

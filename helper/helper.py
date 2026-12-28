@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mimicast helper: cast captions and make speech on this Mac or with opt-in Sarvam.
+"""Mimicast helper: cast captions and make speech locally or with opt-in Sarvam.
 
 Python 3.9+, nothing to install. It holds the API key, so the browser never sees it.
 
@@ -38,10 +38,12 @@ from weakref import WeakValueDictionary
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import casting  # noqa: E402
+import delivery  # noqa: E402
+import languages  # noqa: E402
 import turns  # noqa: E402
 from cast_store import CastFiles  # noqa: E402
 from local_cast import LocalCasts  # noqa: E402
-from speech import Cancelled, MacSpeech, SpeechError  # noqa: E402
+from speech import Cancelled, SpeechError, SystemSpeech, local_speech, selected_backend  # noqa: E402
 from timings import Timings  # noqa: E402
 
 VERSION = "0.5.0"
@@ -75,12 +77,14 @@ def load_config():
     return config
 
 
-def require_provider(provider):
+def require_provider(provider, target=None):
     if provider not in PROVIDERS:
         raise SpeechError(400, "Specify local or sarvam. Update the extension and reload the page.")
     config = load_config()
     if provider != config["provider"]:
         raise SpeechError(409, "The speech provider changed. Stop and choose Dub this again.")
+    if provider == "local" and target is not None and config.get("local_language", "en") != target:
+        raise SpeechError(409, "The dub language changed. Restart the dub.")
     return config
 
 
@@ -89,7 +93,18 @@ def save_config(changes, local=None):
     provider = changes.get("provider", config["provider"])
     if provider not in PROVIDERS:
         raise SpeechError(400, "Choose local or sarvam.")
-    editable = ("local_voice",) if provider == "local" else CLOUD_SETTINGS
+    editable = ("local_voice", "local_language") if provider == "local" else CLOUD_SETTINGS
+    if provider == "local" and local is not None:
+        old = config.get("local_language", "en")
+        code = changes.get("local_language", old)
+        if not isinstance(code, str) or code not in getattr(local, "languages", {}) and code != "en":
+            raise SpeechError(400, "Choose a language with an installed voice.")
+        if old != code:
+            defaults = config.setdefault("local_defaults", {})
+            defaults[old] = config["local_voice"]
+            config["local_voice"] = defaults.get(code, "")
+            config["local_language"] = code
+        local = selected_backend(local, config)
     for name, value in changes.items():
         if name != "provider" and name not in editable:
             raise SpeechError(400, f"The extension can't change {name}.")
@@ -132,7 +147,8 @@ def load_token():
 class Clips:
     """WAV files on disk, plus a SQLite index of what each one says and which line used it."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, budget=512 * 1024 * 1024):
+        self.budget = budget
         self.folder = folder / "clips"
         self.folder.mkdir(parents=True, exist_ok=True)
         self.lock = threading.Lock()
@@ -143,7 +159,28 @@ class Clips:
         self.db.execute("""CREATE TABLE IF NOT EXISTS uses (
             video TEXT, line INTEGER, clip TEXT, PRIMARY KEY (video, line, clip))""")
         self.db.execute("CREATE TABLE IF NOT EXISTS reading (at REAL, model TEXT, rupees REAL)")
+        # Manage only newly created, reproducible Local speech. Paid and legacy files stay untouched.
+        self.db.execute("CREATE TABLE IF NOT EXISTS local_cache (id TEXT PRIMARY KEY, used REAL, bytes INTEGER)")
+        self.db.execute("CREATE INDEX IF NOT EXISTS oldest ON local_cache(used)")
         self.db.commit()
+
+    def trim(self):
+        total = self.db.execute("SELECT COALESCE(SUM(bytes),0) FROM local_cache").fetchone()[0]
+        if total <= self.budget:
+            return
+        for clip, size in self.db.execute("SELECT id,bytes FROM local_cache ORDER BY used").fetchall():
+            if not re.fullmatch(r"[0-9a-f]{32}", clip):
+                continue
+            try:
+                (self.folder / f"{clip}.wav").unlink(missing_ok=True)
+            except OSError:
+                continue
+            self.db.execute("DELETE FROM local_cache WHERE id=?", (clip,))
+            self.db.execute("DELETE FROM clips WHERE id=? AND chars=0", (clip,))
+            self.db.execute("DELETE FROM uses WHERE clip=?", (clip,))
+            total -= size
+            if total <= self.budget:
+                break
 
     def spent_on_reading(self, when):
         with self.lock:
@@ -155,20 +192,32 @@ class Clips:
 
     def read(self, clip):
         path = self.folder / f"{clip}.wav"
-        return path.read_bytes() if path.exists() else None
+        with self.lock, self.db:
+            try:
+                audio = path.read_bytes()
+            except FileNotFoundError:
+                return None
+            self.db.execute("UPDATE local_cache SET used=? WHERE id=?", (time.time(), clip))
+            return audio
 
     def save(self, clip, body, audio, *, billable):
         part = self.folder / f"{clip}.part"
+        if not billable and len(audio) > self.budget:
+            return
         part.write_bytes(audio)
-        part.replace(self.folder / f"{clip}.wav")
         with self.lock, self.db:
+            part.replace(self.folder / f"{clip}.wav")
+            if not billable:
+                self.db.execute("INSERT OR REPLACE INTO local_cache VALUES (?,?,?)", (clip, time.time(), len(audio)))
+                self.trim()
             self.db.execute("INSERT OR REPLACE INTO clips VALUES (?,?,?,?,?,?,?,?)", (
                 clip, body["text"], body["model"], body["speaker"], body["language_code"],
                 len(body["text"]) if billable else 0, len(audio), time.time()))
 
     def note_use(self, video, line, clip):
         with self.lock, self.db:
-            self.db.execute("INSERT OR IGNORE INTO uses VALUES (?,?,?)", (video, line, clip))
+            self.db.execute("INSERT OR IGNORE INTO uses SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM clips WHERE id=?)",
+                            (video, line, clip, clip))
 
     def chars_since(self, when):
         with self.lock:
@@ -324,13 +373,17 @@ class Studio:
         finally:
             lock.release()
 
-    def clip(self, text, video, line, part=None, mood="neutral", trace=None, *, provider, gone=None):
+    def clip(self, text, video, line, part=None, mood="neutral", trace=None, *, provider, gone=None, room=None, target=None):
         """`gone` says whether the viewer has moved on. Speech that hasn't started then never does. A Sarvam
         call that's already out is charged either way, so it's finished and saved for the next time."""
-        config = require_provider(provider)
+        config = require_provider(provider, target)
         local = provider == "local"
         if local:
-            body = self.local.request(text, (part or {}).get("speaker") or config["local_voice"])
+            voice = (part or {}).get("speaker") or config["local_voice"]
+            if isinstance(self.local, SystemSpeech):
+                body = selected_backend(self.local, config).request(text, voice, mood=mood, room=room)
+            else:
+                body = self.local.request(text, voice)
         else:
             body = request_body(text, config, part, mood)
         text = body["text"]
@@ -357,7 +410,7 @@ class Studio:
             self.reused += saved
             self.made += not saved
             self.chars += 0 if saved or local else len(text)
-        require_provider(provider)
+        require_provider(provider, target)
         self.clips.note_use(video, line, name)
         return audio, saved
 
@@ -368,7 +421,7 @@ class Studio:
         try:
             if trace:
                 trace.mark("synthesis_start")
-            audio = self.local.speak(body, gone) if local else speak(body, self.key, gone)
+            audio = selected_backend(self.local, config).speak(body, gone) if local else speak(body, self.key, gone)
             if trace:
                 trace.mark("synthesis_end", generated_chars=chars)
             self.clips.save(name, body, audio, billable=not local)
@@ -382,14 +435,23 @@ class Studio:
 
     def status(self):
         config = load_config()
+        lang = config.get("local_language", "en")
+        try:
+            status = selected_backend(self.local, config).status(config["local_voice"])
+        except SpeechError as problem:
+            status = dict(local_available=False, local_voice="", local_voices=[], local_error=str(problem))
+        catalog = {code: [dict(id=k, name=f"{name} ({region})") for k, (name, region, _) in voices.items()]
+                   for code, voices in getattr(self.local, "languages", {}).items()}
         midnight = time.mktime(time.localtime()[:3] + (0, 0, 0, 0, 0, -1))
         spoken = self.clips.chars_since(midnight) * config["rupees_per_1000_characters"] / 1000
         return {"app": "mimicast-helper", "version": VERSION, "turn_edits": True, "key": bool(self.key),
                 "made": self.made, "reused": self.reused, "chars": self.chars,
                 "rupees_today": round(spoken + self.clips.spent_on_reading(midnight), 2),
                 "provider": config["provider"], "model": config["model"], "speaker": config["speaker"],
-                "language_code": "en-US" if config["provider"] == "local" else config["language_code"],
-                "sarvam_language_code": config["language_code"], **self.local.status(config["local_voice"])}
+                "local_languages": catalog, "local_language": lang,
+                "local_defaults": config.get("local_defaults", {}),
+                "language_code": ("en-US" if lang == "en" else lang) if config["provider"] == "local" else config["language_code"],
+                "sarvam_language_code": config["language_code"], **status}
 
 
 class Casts(CastFiles):
@@ -732,7 +794,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         def work():
-            body = self.read_json(MAX_SCRIPT if self.path == "/cast" else MAX_BODY)
+            body = self.read_json(MAX_SCRIPT if self.path == "/cast" else 150000 if self.path == "/translate" else MAX_BODY)
+            if self.path == "/translate":
+                config = require_provider("local")
+                if body.get("target") != config.get("local_language", "en"):
+                    raise SpeechError(409, "The dub language changed. Restart the dub.")
+                texts = body.get("texts")
+                if not isinstance(texts, list) or not 1 <= len(texts) <= 32:
+                    raise SpeechError(400, "Translate up to 32 lines at a time.")
+                try:
+                    translated = languages.translate(texts, body.get("source"), body["target"])
+                except languages.TranslationError as exc:
+                    raise SpeechError(422, str(exc)) from None
+                require_provider("local", body["target"])
+                return self.answer(200, {"texts": translated})
             if self.path in ("/cast", "/clip"):
                 self.trace = self.server.timings.begin(body.get("trace"), self.path[1:])
             if self.path == "/cast":
@@ -754,6 +829,8 @@ class Handler(BaseHTTPRequestHandler):
     def clip(self, body):
         provider = body.get("provider")
         casts = self.casts_for(provider)
+        if provider == "local" and body.get("target", "en") != load_config().get("local_language", "en"):
+            raise SpeechError(409, "The dub language changed. Restart the dub.")
         text, video, line = body.get("text"), body.get("video", ""), body.get("line", -1)
         if not isinstance(text, str) or not text.strip() or len(text) > MAX_TEXT:
             raise SpeechError(400, "That line is empty or too long to speak.")
@@ -761,9 +838,18 @@ class Handler(BaseHTTPRequestHandler):
             raise SpeechError(400, "The request wasn't readable.")
         began = time.monotonic()
         who, mood = str(body.get("who") or "")[:4], str(body.get("mood") or "neutral")[:20]
+        if provider == "local" and mood == "auto":
+            hint = body.get("hint", "")
+            if not isinstance(hint, str) or len(hint) > 200:
+                raise SpeechError(400, "Invalid performance hint.")
+            mood = delivery.infer(hint + text)
+        room = body.get("room")
+        if room is not None and (type(room) not in (int, float) or not 0 < room <= 120):
+            raise SpeechError(400, "Invalid speech duration.")
         part = casts.part(video[:80], who) if who else None
         audio, saved = self.server.studio.clip(text.strip(), video[:80], line, part, mood, self.trace,
-                                               provider=provider, gone=self.hung_up)
+                                               provider=provider, gone=self.hung_up, room=room,
+                                               target=body.get("target", "en"))
         if self.trace.fields:
             self.trace.mark("ready", hit=saved, duration_ms=duration_ms(audio))
         took = "saved" if saved else f"{time.monotonic() - began:.1f}s"
@@ -779,7 +865,9 @@ def make_server(port, key, token, data=None, local=None):
     server.token = token
     server.timings = Timings()
     server.settings_lock = threading.Lock()
-    server.studio = Studio(key, Clips(data), local or MacSpeech())
+    mb = load_config().get("local_cache_mb", 512)
+    budget = mb * 1024 * 1024 if type(mb) is int and mb >= 0 else 512 * 1024 * 1024
+    server.studio = Studio(key, Clips(data, budget), local or local_speech())
     server.local_casts = LocalCasts(data, server.studio.local, load_config)
     server.casts = Casts(data, server.studio)
     return server
@@ -798,8 +886,9 @@ def main():
         config, key = load_config(), load_key()
         if options.check:
             if config["provider"] == "local":
-                local = MacSpeech()
-                audio = local.speak(local.request("Testing.", config["local_voice"]))
+                local = selected_backend(local_speech(), config)
+                sample = "नमस्ते।" if local.language == "hi" else "Testing."
+                audio = local.speak(local.request(sample, config["local_voice"]))
                 return print(f"Working. Local speech produced {len(audio):,} bytes of audio.")
             if not key:
                 sys.exit("No key found. Put SARVAM_API_KEY=your-key in helper/.env first.")
@@ -812,7 +901,7 @@ def main():
         sys.exit(f"Couldn't start: {e}. Is another copy of the helper already running?")
     print(f"Mimicast helper {VERSION}, on this computer only, port {PORT}")
     if config["provider"] == "local":
-        local = server.studio.local.status(config["local_voice"])
+        local = server.studio.status()
         print(f"  local   {local['local_error'] or local['local_voice']} (no cloud key needed)")
     else:
         print(f"  Sarvam  {config['speaker']} ({config['model']}, {config['language_code']})")

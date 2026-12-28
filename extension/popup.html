@@ -18,6 +18,8 @@
   [hidden] { display: none; }
 </style>
 <h1>Mimicast</h1>
+<button id="site" type="button" hidden style="max-width:100%; overflow-wrap:anywhere"></button>
+<p id="site_status" role="status"></p>
 <form id="connect">
   <label>Token from the helper's window <input id="token" type="password" autocomplete="off" spellcheck="false" required></label>
   <button>Connect</button>
@@ -31,6 +33,7 @@
     </fieldset>
     <fieldset id="local_fields">
       <p>Free, needs no key. Captions and dialogue stay on this computer.</p>
+      <label hidden>Dub language <select id="local_language"></select></label>
       <label>Voice when there's no cast <select id="local_voice"></select></label>
     </fieldset>
     <fieldset id="sarvam_fields" hidden disabled>
@@ -42,7 +45,16 @@
     <button>Save</button>
   </fieldset>
 </form>
+<details id="compare" hidden>
+  <summary>Compare two Local readings</summary>
+  <label>Sample sentence <input id="sample" maxlength="220" value="Wait! You left your bag on the train!"></label>
+  <button type="button" id="sampleA">Play A</button>
+  <button type="button" id="sampleB">Play B</button>
+  <button type="button" id="reveal" disabled>Reveal</button>
+  <p id="answer" role="status"></p>
+</details>
 <p id="status" role="status"></p>
 <script src="lib/helper.js"></script>
+<script src="lib/sites.js"></script>
 <script src="popup.js"></script>
 </html>

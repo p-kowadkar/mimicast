@@ -152,6 +152,16 @@ with no misses or extras.
 `diarization_s` excludes separation. None of these retrospective results
 feed the turn matcher or the player.
 
+## Speaker grouping across windows
+
+On a Mac with the models prepared, run `.venv/bin/python compare_scene.py` from this directory.
+It makes fresh Japanese and Korean lines and compares the same voices in quiet and noisy scenes.
+The expected speakers and exact line boundaries are known. The matcher sees only each audio segment
+and its times. A pair of lines from the same speaker is counted as `kept` if both receive the same
+nonempty ID. Otherwise it is `missed`. A pair from different speakers given the same ID is `merged`.
+`unanswered` counts individual lines without a prediction. These fixtures exercise grouping, not
+segmentation or real actors. Some dialogue repeats. No viewer recordings are used.
+
 ## Corrections as speaker references
 
 Run `.venv/bin/python references.py` with the same local models. Each of
