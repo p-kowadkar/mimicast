@@ -172,7 +172,7 @@ test("a character whose voice was uninstalled still shows it", async (t) => {
   await dubbing(page);
   helper.voices = LOCAL.slice(0, 2);
   helper.casts.values().next().value.people[1].voice = LOCAL[2].id;
-  page.panel().querySelector("details button").click(); // Cast again
+  [...page.panel().querySelectorAll("details button")].find((b) => b.textContent === "Cast again").click();
   await until(() => rows(page)[1]?.querySelector("select").value === LOCAL[2].id, 4000, "the new cast");
   assert.equal(rows(page)[1].querySelector("select").selectedOptions[0].textContent, `${LOCAL[2].id} (not installed)`);
 });
