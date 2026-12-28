@@ -287,7 +287,7 @@ test("holds no dialogue, names or error text, and stays within its size", async 
 });
 
 test("adds up what was voiced and never played", async () => {
-  const s = stage({ lines: [{ start: 1, text: "12345" }, { start: 50, text: "1234567" }] });
+  const s = stage({ lines: [{ start: 1, text: "12345" }, { start: 14, text: "1234567" }] });
   s.dubber.start();
   await s.run(3);
   s.dubber.stop();

@@ -9,6 +9,7 @@
   window.__mimicast = true;
 
   const kept = new Map(); // "video|language|kind" -> the reply, exactly as it came
+  const blanks = new Map(); // "video|language|kind" -> how many replies came back with nothing in them
   const CAPTIONS = /\/api\/timedtext\b/;
   const TRANSCRIPT = /\/youtubei\/v1\/(get_transcript|get_panel)\b/;
 
@@ -17,7 +18,6 @@
 
   // `asked` is the video on the page when the request went out. The answer can come after a move to another one.
   function keep(address, text, asked) {
-    if (!text) return;
     const url = new URL(address, location.href);
     if (TRANSCRIPT.test(url.pathname)) {
       if (!text.includes("transcriptSegment")) return;
@@ -29,7 +29,9 @@
     const get = (name) => url.searchParams.get(name) || "";
     if (get("tlang")) return; // machine-translated by YouTube, not the real track
     const track = { video: get("v"), languageCode: get("lang"), kind: get("kind") };
-    kept.set(`${track.video}|${track.languageCode}|${track.kind}`, { ...track, text });
+    const name = `${track.video}|${track.languageCode}|${track.kind}`;
+    if (!text) return blanks.set(name, (blanks.get(name) || 0) + 1);
+    kept.set(name, { ...track, text });
     tell({ type: "captions", ...track, text });
   }
 
@@ -80,10 +82,16 @@
   }
 
   // Gets one track by having the player load it, then puts the viewer's caption setting back.
+  // An empty reply is an answer too, so the next try starts right after it. YouTube can send nothing but
+  // empty ones, so `blank` hears about the second, and can look elsewhere while the slower tries go on here.
+  const ENOUGH = 2;
   let turn = Promise.resolve();
-  async function load(video, track) {
+  let unneeded = null; // the load that content.js no longer needs
+  async function load(id, video, track, once) {
     const name = `${video}|${track.languageCode}|${track.kind}`;
     const has = () => kept.get(name);
+    const empty = () => blanks.get(name) || 0;
+    const over = () => currentVideo() !== video || unneeded === id;
     const set = (value) => attempt(() => player().setOption("captions", "track", value));
     if (has()) return has();
 
@@ -98,12 +106,21 @@
       () => { attempt(() => player().unloadModule("captions")); attempt(() => player().loadModule("captions")); },
       () => { set(target); },
     ];
+    if (empty()) tries.shift(); // choosing a track that's already showing asks for nothing; the second try always asks
+    let told = false;
     for (const step of tries) {
-      while (player()?.classList.contains("ad-showing") && currentVideo() === video) await pause(500);
+      while (player()?.classList.contains("ad-showing") && !over()) await pause(500);
       if (currentVideo() !== video) return null;
+      if (over()) break;
+      const had = empty();
       step();
-      for (let i = 0; i < 15 && !has(); i++) await pause(100);
+      for (let i = 0; i < 30 && !has() && !over() && (told || empty() === had); i++) await pause(50);
       if (has()) break;
+      if (!told && empty() > had && empty() >= ENOUGH) {
+        if (once) break;
+        told = true;
+        tell({ type: "blank", id });
+      }
     }
     set(before?.languageCode ? before : {});
     return has() || null;
@@ -117,8 +134,10 @@
       const list = tracks(message.video);
       tell({ type: "answer", id: message.id, value: list && { tracks: list, title: details.title || "", channel: details.author || "" } });
     } else if (message.type === "load") {
-      turn = turn.then(() => load(message.video, message.track)).catch(() => null)
+      turn = turn.then(() => load(message.id, message.video, message.track, message.once)).catch(() => null)
         .then((value) => tell({ type: "answer", id: message.id, value }));
+    } else if (message.type === "enough") {
+      unneeded = message.id;
     }
   });
 })();

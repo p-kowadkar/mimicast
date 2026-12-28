@@ -195,7 +195,7 @@ test("a clip that isn't ready leaves the original alone, and later lines still p
 
 test("a failing line is tried three times, not for ever", async (t) => {
   t.mock.timers.enable({ apis: ["Date"] });
-  const s = stage({ lines: [[50]], seconds: null });
+  const s = stage({ lines: [[14]], seconds: null });
   s.dubber.start();
   for (let i = 0; i < 40; i++) { await s.run(0.5); t.mock.timers.tick(1000); }
   assert.equal(s.asks.length, 3);

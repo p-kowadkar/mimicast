@@ -84,6 +84,8 @@ test("in the panel", { concurrency: true }, async (t) => {
 
   check("A, B, and A again after a long gap: A keeps the voice, and correcting B leaves A alone", async (p) => {
     await p.start([[1, 2, "MIRA: The boat is late."], [3, 4, "TOMAS: It always is."], [20, 21, "MIRA: Bring the lamp."], [23, 24, "Which lamp?"]]);
+    await until(() => p.clips().length === 2, 3000, "the first two clips");
+    await p.to(8); // the rest is voiced once it's close
     await until(() => p.clips().length === 4, 3000, "all clips");
     const voices = Object.fromEntries(p.clips().map((c) => c.split(": ").reverse()));
     assert.equal(voices["The boat is late."], voices["Bring the lamp."]);
