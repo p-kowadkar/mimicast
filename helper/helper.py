@@ -40,7 +40,7 @@ from local_cast import LocalCasts  # noqa: E402
 from speech import MacSpeech, SpeechError  # noqa: E402
 from timings import Timings  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 DATA = Path(os.environ.get("MIMICAST_DATA") or HERE / "data")
 CONFIG = Path(os.environ.get("MIMICAST_CONFIG") or HERE / "config.json")
 EXAMPLE = HERE / "config.example.json"

@@ -6,18 +6,19 @@ Watch a captioned YouTube video with an English dub generated on your Mac. Mimic
 
 I'm building this for the Sarvam Year-End Hackathon, mostly because I want to watch shows that never got an English dub.
 
-**Version 0.3.0** adds local English voices. The original one-voice version was tried on YouTube with the live Sarvam API. Listening to a complete show with the local voices is still an open check.
+**Version 0.3.1** reads YouTube’s transcript when the usual captions come back empty. Local also remembers your speaker corrections when you switch caption tracks and switch back.
 
 | Checked | How |
 |-|-|
 | Local speech and replay | Fresh helper, two installed voices, distinct WAVs and exact cache hits with cloud calls blocked |
 | Casting rules, moods, saving, timing, pausing, jumping, volume | Automated tests with a fake Sarvam and a pretend YouTube page |
 | **Not yet:** how often the script reader picks the right speaker or mood | Needs a scored run |
-| **Not yet:** a live-action show, Windows | Needs a first run |
+| YouTube transcript fallback | Local playback in Chrome on anime and a Korean drama. Both transcript layouts have automated tests. |
+| **Not yet:** listening through a complete show or testing Windows | Needs a first run |
 
 ## Set it up on macOS
 
-**Upgrading from 0.2.1?** Restart the helper, reload the unpacked extension and refresh open YouTube tabs. Old configurations start in Local even if a key exists. Your Sarvam settings, casts and clips stay in place. Choose Sarvam explicitly to use them again.
+**Upgrading?** Restart the helper, reload the unpacked extension and refresh open YouTube tabs. If you’re coming from 0.2.1, Mimicast starts in Local even if a key exists. Your Sarvam settings, casts and clips stay in place. Choose Sarvam explicitly to use them again.
 
 You need Chrome, Python 3.9 or newer and at least one installed English system voice. Install more voices for different speakers. The helper uses the Python standard library.
 
@@ -49,7 +50,9 @@ Leave its window open. The token it prints pairs the extension with this helper 
 
 Look for **Voices: Local, on this computer** and an English caption count. The original plays while the helper prepares speech. You can pause while it gets ahead. With Sarvam the first cast can take longer because it reads the script and measures the voices.
 
-The original goes silent under each spoken line and comes back in the longer gaps. The slider in the panel leaves some of it in if you'd rather.
+If the panel says **transcript panel**, Mimicast used YouTube’s transcript. This can take a few extra seconds while the player retries the regular captions. Set YouTube’s display language to match the dub language and reload the page. For Local, choose English. Transcript times can be rounded to whole seconds, so speech can start up to a second early. The transcript alone doesn’t supply a second track for speaker labels.
+
+By default the player lowers the entire soundtrack to zero during each dubbed line. Music and effects go quiet too. You may still hear the original dialogue in gaps between lines. The slider in the panel lets you keep some of the original audio throughout.
 
 ## Check the timing
 
@@ -65,7 +68,7 @@ Local uses explicit speaker labels such as `[Mina]` or `JO:` in the dub captions
 
 - **Wrong speaker:** press Option (Alt on Windows) and the character's number while the line plays. Rewind to before the line to hear the correction.
 - **Wrong voice for a character:** open **Cast** in the panel and pick another. A line already playing finishes in its original voice. Upcoming and replayed lines use the new voice.
-- **Cast again** keeps local corrections for the same video and caption tracks. Sarvam keeps the series voices and reconsiders corrected lines.
+- **Cast again** keeps local corrections for the same video and exact caption tracks. If you switch to a transcript with different line breaks, it gets its own cast. Switch back to the original tracks to recover your edits. Sarvam keeps the series voices and reconsiders corrected lines.
 
 When two captions start less than 150 ms apart, different assigned speakers can talk over each other. Fragments assigned to the same speaker still share one clip.
 
@@ -100,7 +103,7 @@ The dub language picks the caption track. There's no translation yet. Local requ
 
 - `extension/page.js` keeps a copy of the caption reply that YouTube's own player receives. If the player hasn't asked for the track, it switches tracks once to make it ask, then puts your caption setting back. YouTube's transcript panel is the fallback.
 - `helper/helper.py` listens on `127.0.0.1`, checks the pairing token and enforces the selected provider. It stores dialogue, audio and casts under `helper/data`. A cache hit reuses speech from the same provider. Local speech doesn't use the Sarvam character allowance.
-- `helper/local_cast.py` assigns voices from caption labels and saves corrections per video. `helper/speech.py` sends dialogue over standard input to the macOS speech tool and checks the resulting WAV.
+- `helper/local_cast.py` assigns voices from caption labels and saves corrections for each video and caption version. `helper/speech.py` sends dialogue over standard input to the macOS speech tool and checks the resulting WAV.
 - In Sarvam mode, `helper/casting.py` asks the chat model for characters, then speakers and moods in groups of 50 lines. It uses the original captions and measures the depth of each Sarvam voice. Moods can change pace, pitch, loudness, temperature and punctuation.
 - `extension/lib/dubber.js` books each line with the browser's audio clock, a second or so early. A line that's too long is sped up by at most 1.25x without changing its pitch. If that isn't enough, its end is cut so the next line starts on time.
 
@@ -108,7 +111,7 @@ The dub language picks the caption track. There's no translation yet. Local requ
 
 - Live streams, or videos with no captions
 - Remove only the original voices. A video has one volume, so music and effects go quiet under each line too
-- Act like a real performer. The moods are a nudge, not a performance
+- Act like a real performer. Local voices use neutral delivery. Sarvam can vary the delivery, but it may miss the emotion
 - Other sites. It's YouTube only for now, and it doesn't touch copy-protected video
 - Good automatic captions. They arrive in fragments, so expect a choppy dub
 
