@@ -121,6 +121,21 @@ class WatchTest(unittest.TestCase):
         lines = watch.captions(0, [cue("1", 0, 2, raw="MIRA: Hello"), cue("2", 2, 4, name="Jo"), cue("3", 40, 42, name="Mira")])
         self.assertEqual([r["who"] for r in lines], ["MIRA", "Jo", "Mira"])
 
+    def test_directions_survive_translation_without_becoming_names_or_dialogue(self):
+        watch = make(source="ja")
+        self.hear(watch)
+        lines = watch.captions(0, [
+            cue("1", 0, 2, "待って！", raw="（小声）待って！"),
+            cue("2", 2, 4, "はい。", raw="【皮肉】", name="Jo"),
+            cue("3", 4, 6, "うん。", raw="[Mira] うん。"),
+            cue("4", 40, 41, "ここ。", raw="[Shouting] ここ。"),
+        ])
+        self.assertEqual([r["mood"] for r in lines], ["whisper", "sarcastic", "neutral", "shouting"])
+        self.assertEqual([r["who"] for r in lines], ["voice-1", "Jo", "Mira", None])
+        watch.clip(0, "1")
+        said = watch.speech.backend("en").spoken[-1]
+        self.assertEqual((said["text"], said["mood"]), ("ja>en 待って！", "whisper"))
+
     def test_a_correction_moves_the_line_and_teaches_the_rest(self):
         watch = make()
         self.hear(watch)

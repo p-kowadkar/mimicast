@@ -6,6 +6,7 @@ import re
 from collections import Counter
 
 import casting
+from delivery import direction
 import turns
 from cast_store import CastFiles
 from speech import SpeechError, selected_backend
@@ -41,6 +42,9 @@ def voice_label(text):
 
 def label(text):
     text = re.sub(r"^(?:(?:>>|[-–])\s*)?", "", text.strip())
+    # A performance note can precede a speaker label.
+    while (prefix := casting.LABEL.match(text)) and direction(prefix[0]):
+        text = text[prefix.end():].lstrip()
     if text.startswith("<v"):
         return voice_label(text)
     match = casting.LABEL.match(text) or re.match(r"([^:：\n]{1,25})[:：]\s*", text)

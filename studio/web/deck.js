@@ -8,9 +8,13 @@
   const FADE = 0.04;
   const KEEP = 30; // seconds you can jump back
 
+  const TAIL = 2; // allow a final word, but don't keep playing into an unrelated scene
+  const spokenEnd = (clip) => (clip.playAt ?? clip.start) + clip.length;
+  const coveredUntil = (clip) => Math.max(clip.end, spokenEnd(clip));
+
   // When the original dialogue is silent: [[from, to]], close neighbours joined.
   function quiet(clips) {
-    const spans = clips.map((c) => [c.start - FADE, Math.max(c.end, c.start + c.length)]).sort((a, b) => a[0] - b[0]);
+    const spans = clips.map((c) => [c.start - FADE, coveredUntil(c)]).sort((a, b) => a[0] - b[0]);
     const joined = [];
     for (const [a, b] of spans) {
       const last = joined.at(-1);
@@ -51,7 +55,17 @@
     }
 
     get playing() { return this.state === "playing"; }
-    get now() { return this.playing ? this.context.currentTime - this.shift : this.held; }
+    // Let speech run to completion while the picture and slider stay on the last frame.
+    get cursor() { return this.playing ? Math.max(this.held, this.context.currentTime - this.shift) : this.held; }
+    get now() { return Math.min(this.cursor, this.edge); }
+    get end() {
+      if (!this.over) return this.edge;
+      let end = this.edge;
+      for (const clip of this.clips.values()) {
+        if (clip.start < this.edge && this.heard(clip)) end = Math.max(end, spokenEnd(clip));
+      }
+      return Math.min(end, this.edge + TAIL);
+    }
     get oldest() { return this.chunks.length ? this.chunks[0].at : this.edge; }
 
     silence() {
@@ -67,9 +81,8 @@
       const node = this.context.createBufferSource();
       node.buffer = buffer;
       node.connect(into);
-      const from = at + this.shift, now = this.context.currentTime;
-      if (from >= now) node.start(from);
-      else node.start(now, now - from);
+      const from = Math.max(at, this.cursor);
+      node.start(from + this.shift, from - at);
       return node;
     }
 
@@ -88,6 +101,7 @@
 
     // A dubbed line: { id, start, end, length, buffer }.
     line(clip) {
+      if (this.over && (clip.start >= this.edge || this.state === "ended")) return false;
       const now = this.now;
       this.stats.lead.push(clip.start - now);
       this.drop(clip.id);
@@ -100,9 +114,11 @@
 
     book(clip) {
       if (clip.nodes) return;
-      const late = this.now - clip.start;
-      const again = clip.outcome === "resume"; // it was ready before a pause or a jump into its middle
-      if (again && late >= clip.length) { clip.outcome = "past"; return; }
+      const now = this.cursor;
+      const late = now - clip.start;
+      const again = clip.outcome === "resume";
+      // Finished speaking doesn't mean the original actor has stopped.
+      if (again && now >= spokenEnd(clip)) { clip.outcome = "past"; return; }
       if (!again && late > GRACE) {
         clip.outcome = "missed";
         this.stats.missed++;
@@ -110,11 +126,13 @@
         return;
       }
       clip.outcome = again ? "resumed" : "booked";
-      clip.booked = this.context.currentTime + Math.max(0, -late);
+      if (!again) clip.playAt = Math.max(now, clip.start);
+      const from = Math.max(now, clip.playAt ?? clip.start);
+      clip.booked = from + this.shift;
       const node = this.context.createBufferSource();
       node.buffer = clip.buffer;
       node.connect(this.volume);
-      node.start(clip.booked, again ? Math.max(0, late) : 0);
+      node.start(clip.booked, from - (clip.playAt ?? clip.start));
       clip.lateness = Math.max(0, late);
       clip.nodes = [node];
     }
@@ -130,7 +148,7 @@
       this.duck();
     }
 
-    heard(clip) { return clip.outcome !== "missed" && clip.outcome !== "past"; }
+    heard(clip) { return clip.outcome !== "missed"; }
 
     duck() {
       const gain = this.original.gain, time = this.context.currentTime;
@@ -152,6 +170,7 @@
     }
 
     start(at) {
+      this.held = at;
       this.shift = this.context.currentTime + 0.05 - at;
       this.set("playing");
       for (const chunk of this.chunks) this.play(chunk);
@@ -160,7 +179,7 @@
     }
 
     hold(state) {
-      this.held = Math.min(this.now, this.edge);
+      this.held = Math.min(this.cursor, this.end);
       this.silence();
       for (const clip of this.clips.values()) {
         // A line cut off here goes on from the same word. One still to come starts afresh.
@@ -172,10 +191,10 @@
 
     pause() { if (this.state !== "paused") this.hold("paused"); }
 
-    resume() {
+    resume(head) {
       if (this.state !== "paused") return;
       this.set("buffering");
-      this.tick();
+      this.tick(head);
     }
 
     // Anywhere still in memory. Lines ahead of the new place play again.
@@ -184,17 +203,26 @@
       const paused = this.state === "paused";
       this.hold(paused ? "paused" : "buffering");
       this.held = at;
-      for (const clip of this.clips.values()) clip.outcome = clip.start >= at ? "" : "resume";
+      for (const [id, clip] of this.clips) {
+        if (clip.superseded) { this.clips.delete(id); continue; }
+        if (!this.heard(clip) && clip.start < at) continue;
+        clip.playAt = clip.start;
+        clip.outcome = clip.start >= at ? "" : "resume";
+      }
       if (!paused) this.start(at);
       return at;
     }
 
-    finish() { this.over = true; }
+    finish() {
+      this.over = true;
+      for (const [id, clip] of this.clips) if (clip.start >= this.edge) this.drop(id);
+    }
 
     // `head` is the newest sound received, so the first start waits for the chosen delay.
     tick(head = Infinity) {
       if (this.state === "buffering") {
-        const ahead = this.edge - this.held;
+        const ahead = this.end - this.held;
+        if (this.over && ahead <= 0) { this.hold("ended"); return this.state; }
         const enough = this.began ? 2 : Math.min(3, this.delay);
         if (ahead > 0 && (this.over || (ahead >= enough && (this.began || head - this.held >= this.delay)))) {
           this.began = true;
@@ -210,12 +238,14 @@
             this.event("started", clip);
           }
         }
-        if (now >= this.edge - 0.05) {
-          if (this.over) this.hold("ended");
-          else { this.stats.waits++; this.hold("buffering"); }
+        if (this.over) {
+          if (this.cursor >= this.end) this.hold("ended");
+        } else if (now >= this.edge - 0.05) {
+          this.stats.waits++;
+          this.hold("buffering");
         }
         while (this.chunks.length && this.chunks[0].at + this.chunks[0].seconds < now - KEEP) this.stop(this.chunks.shift());
-        for (const [id, clip] of this.clips) if (clip.start + clip.length < this.oldest) { this.stop(clip); this.clips.delete(id); }
+        for (const [id, clip] of this.clips) if (coveredUntil(clip) < this.oldest) { this.stop(clip); this.clips.delete(id); }
       }
       return this.state;
     }

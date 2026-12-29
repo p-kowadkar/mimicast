@@ -25,12 +25,22 @@ CUES = {
 DIRECTIONS = re.compile(r"\[([^\]]+)\]|\(([^)]+)\)|【([^】]+)】|（([^）]+)）")
 
 
-def infer(text, emotion="", relative=None, event=""):
-    """Use explicit delivery before acoustic hints. Ordinary statements stay neutral."""
+def direction(text):
+    """Only bracketed performance hints can override a delivery choice."""
     hints = " ".join("".join(row) for row in DIRECTIONS.findall(text)).casefold()
+    if not hints:
+        return None
     for mood, pattern in CUES.items():
         if re.search(r"(?<!\w)(?:" + pattern + r")(?!\w)", hints):
             return mood
+    return None
+
+
+def infer(text, emotion="", relative=None, event=""):
+    """Use explicit delivery before acoustic hints. Ordinary statements stay neutral."""
+    explicit = direction(text)
+    if explicit:
+        return explicit
     words = DIRECTIONS.sub("", re.sub("<[^>]*>", "", text)).strip()
     if (words.isupper() and len(words) >= 5 and words.endswith("!")) or re.search("[!！]{2,}$", words):
         return "shouting"

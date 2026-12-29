@@ -204,6 +204,13 @@ class CastTest(unittest.TestCase):
         changed = self.casts.edit({"video": "episode", "who": "u1", "line": 0})
         self.assertEqual(self.casts.begin(body, self.trace), changed)
 
+    def test_directions_leave_the_real_speaker_label_intact(self):
+        self.assertEqual(label("[Whispering] <v Mira>Hi.</v>"), "Mira")
+        self.assertEqual(label("（小声）（アキ）待って"), "アキ")
+        self.assertEqual(label("[Shouting] [Mira] Now!"), "Mira")
+        self.assertEqual(label("【皮肉】そうですね。"), "")
+        self.assertEqual(label("[소리치며] 어디야?"), "")
+
     def test_sound_directions_do_not_create_people_or_hide_original_labels(self):
         body = script("Panting: Wait!", "[PANTING] Here.", ">> Gasping：Go!", "Ling: OK.",
                       original=["（アキ）待って", "", "", ""])

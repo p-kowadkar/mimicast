@@ -8,6 +8,7 @@ import threading
 import numpy as np
 
 import shared  # noqa: F401
+from delivery import direction
 from languages import TranslationError, base, translate
 from local_cast import label
 from listen import Listener
@@ -120,11 +121,15 @@ class Watch:
                 a = round(cue["start"] * RATE) - first
                 b = min(round(cue["end"] * RATE), round((cue["start"] + KNOW) * RATE), end) - first
                 row = {"id": cue["id"], "text": cue["text"], "start": a / RATE, "end": b / RATE, "heard": (a + first, b + first)}
-                name = cue.get("name") or label(cue.get("raw") or "")
+                raw = cue.get("raw") or ""
+                mood = direction(raw)
+                if mood:
+                    row["mood"] = mood
+                name = cue.get("name") or label(raw)
                 if name:
                     row["who"] = name
                 if a < 0 or b - a < RATE // 10:
-                    others.append({**row, "who": name or None, "mood": "neutral"})
+                    others.append({**row, "who": name or None, "mood": mood or "neutral"})
                     continue
                 level = float(np.mean(heard[a:b] ** 2))
                 row["dbfs"] = 10 * np.log10(level) if level > 1e-8 else -80.0

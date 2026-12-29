@@ -20,7 +20,7 @@
       });
       cue.parts.forEach((part, i) => {
         const end = starts[i + 1] ?? cue.end;
-        if (end > starts[i]) lines.push({ start: starts[i], end, text: part.text, raw: "", name: part.name });
+        if (end > starts[i]) lines.push({ start: starts[i], end, text: part.text, raw: cue.hints?.[i] || "", name: part.name });
       });
     }
     lines.sort((a, b) => a.start - b.start);
@@ -114,17 +114,26 @@
     }
 
     // Voice again whatever hasn't started yet and matches. Returns those lines.
-    redo(match) {
-      const again = [...this.lines.values()].filter((l) => l.start > this.now() + 0.3 && match(l));
-      for (const job of this.jobs) if (again.includes(job.line)) { job.old = true; job.abort.abort(); }
+    redo(match, from = this.now() + 0.3) {
+      const again = [...this.lines.values()].filter((l) => l.start >= from && match(l));
+      for (const job of this.jobs) if (match(job.line)) { job.old = true; job.abort.abort(); }
       this.queue = [...this.queue.filter((l) => !again.includes(l)), ...again].sort((a, b) => a.start - b.start);
       this.pump();
       return again;
     }
 
-    // After a jump back inside the kept sound, lines that never got a clip can be tried again.
+    // A playing clip may finish, but its old voice must never be booked on a rewind.
+    recast(deck, match) {
+      for (const clip of deck.clips.values()) if (match(clip)) clip.superseded = true;
+      const now = this.now();
+      // Keep an imminent booking. If the old audio hasn't arrived, request its replacement now.
+      const replace = line => match(line) && (!deck.clips.has(line.id) || line.start >= now + 0.3);
+      for (const line of this.redo(replace, now)) deck.drop(line.id);
+    }
+
+    // A rewind can land just before a changed line. Try even within the normal edit margin.
     retry(has) {
-      this.redo((l) => !has(l.id) && !this.queue.includes(l) && ![...this.jobs].some((j) => j.line === l));
+      this.redo((l) => !has(l.id) && !this.queue.includes(l) && ![...this.jobs].some((j) => j.line === l && !j.old), this.now());
     }
   }
 

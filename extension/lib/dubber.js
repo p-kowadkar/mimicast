@@ -42,7 +42,7 @@
           who: turn.who, mood: line.mood, revision: 0, merged: [], pieces: [] };
         units.push(unit);
       }
-      unit.pieces.push({ text: turn.text, who: turn.who });
+      unit.pieces.push({ text: turn.text, who: turn.who, ...(turn.hint && { hint: turn.hint }) });
       unit.text += (unit.text ? " " : "") + turn.text;
     }
     return units;
@@ -316,7 +316,7 @@
         const before = old.get(unit.index);
         const same = before && before.who === unit.who && before.mood === unit.mood && before.text === unit.text && parts(before) === parts(unit);
         const unchanged = same && (!unit.pieces || (unit.pieces.length === before.pieces?.length &&
-          unit.pieces.every((piece, i) => piece.text === before.pieces[i].text && piece.who === before.pieces[i].who)));
+          unit.pieces.every((piece, i) => piece.text === before.pieces[i].text && piece.who === before.pieces[i].who && piece.hint === before.pieces[i].hint)));
         if (unchanged && !(unit.pieces || [unit]).some(revoiced)) return Object.assign(before, { room: unit.room });
         unit.revision = (this.revisions.get(unit.index) || 0) + 1;
         this.revisions.set(unit.index, unit.revision);

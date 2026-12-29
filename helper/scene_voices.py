@@ -96,7 +96,14 @@ class SceneVoices:
             if pitch and pitches:
                 # A register change can weaken a match, never create one on its own.
                 distance = abs(12 * log2(pitch / median(pitches)))
-                similarity -= min(.35, .10 * max(0, distance - 2))
+                penalty = .10 * max(0, distance - 2)
+                if len(pitches) >= 2 and name.startswith("voice-"):
+                    # Similar voices can have distinct, steady registers. Allow more
+                    # variation for someone whose earlier lines already varied.
+                    span = 12 * log2(max(pitches) / min(pitches))
+                    tolerance = max(1.0, 2.5 * span)
+                    penalty = max(penalty, .25 * (distance - tolerance))
+                similarity -= min(.35, penalty)
             scores.append((similarity, name, bool(pitch and pitches)))
         scores.sort(reverse=True)
         # Leave borderline matches unresolved. A named match needs stronger evidence.

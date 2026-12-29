@@ -82,6 +82,17 @@ class SceneTest(unittest.TestCase):
         people = [scene.annotate(self.pcm, self.turns[:1], start=i)[0]["who"] for i in range(4)]
         self.assertEqual(people, ["voice-1", "voice-2", "voice-1", "voice-3"])
 
+    def test_close_embeddings_diverge_only_with_a_stable_pitch_history(self):
+        def identify(pitches):
+            scene = SceneVoices(".")
+            samples = iter([([1, 0], pitches[0]), ([1, 0], pitches[1]),
+                            ([.72, .694], pitches[2]), ([.72, .694], pitches[2])])
+            scene._embedding = lambda _: next(samples)
+            return [scene.annotate(self.pcm, self.turns[:1], start=i)[0]["who"] for i in range(4)]
+        self.assertEqual(identify([155, 155, 134]), ["voice-1", "voice-1", "voice-2", "voice-2"])
+        self.assertEqual(identify([145, 165, 134]), ["voice-1"] * 4)
+        self.assertEqual(identify([None, 155, None]), ["voice-1"] * 4)
+
     def test_an_unanswered_comparison_is_never_counted_as_a_match(self):
         self.assertEqual(score(["a", "b", "a", "b"], [None, "x", "x", None]),
                          dict(kept=0, merged=1, missed=2, unanswered=2))

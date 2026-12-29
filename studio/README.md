@@ -30,13 +30,20 @@ the server. It listens on 127.0.0.1:8770 only. Use `--port` to change that.
    itself while it's shared. Or press **Open a video file**.
 3. A shared tab doesn't say what time its video is at. Type the time it shows and press **Set** as it
    gets there. The half-second buttons nudge it. Files need none of this, and neither does listening.
-4. Give any speaker another voice, or fix who said a line. Lines still to come use the change.
+4. Give any speaker another voice, or fix who said a line. A line already playing can finish.
+   Rewind to before its start to hear the correction while the line is still buffered.
+
+With timed captions, a direction such as `[whispering]` or `（小声）` guides the reading without
+being spoken. In a shared caption, put each direction inside its speaker's turn. Installed voices
+vary in how much they can express through changes in speed and volume.
 
 Turn the extension's dub off in the tab you share, or the studio will hear it as part of the show.
 Pausing here keeps up to two minutes of a shared tab. You can jump back about 30 seconds, and anywhere
 in a file. A jump outside what's buffered starts the wait again.
 
-If a voice isn't ready when its line starts, the original dialogue plays. Some sites don't allow their
+A dub can join up to 200 ms late. After that the original dialogue plays for the missed line.
+If the last word runs past the video, the last frame holds for up to two seconds while the dub finishes.
+Some sites don't allow their
 sound or picture to be shared. The studio doesn't try to get around that.
 
 ## Without captions
@@ -93,6 +100,7 @@ These use stand-ins. The ones below use the real models, installed voices, ffmpe
 Chrome for Testing. All dialogue is invented and made fresh each time.
 
 ```sh
+node tests/mix.js                             # render and check the mix in Chrome without capturing a tab
 export STUDIO_PYTHON=../benchmarks/.venv/bin/python
 $STUDIO_PYTHON measure.py                      # dialogue left in the background, and processing time
 $STUDIO_PYTHON measure_listening.py            # words, speakers, repeats and spare time without captions

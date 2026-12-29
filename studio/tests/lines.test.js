@@ -101,6 +101,14 @@ test("a failed voice counts as missed and says why", async () => {
   assert.deepEqual([missed, failed], [["line at 1"], ["Voice failed."]]);
 });
 
+test("directions stick to one speaker without changing the cast or the spoken text", () => {
+  const cues = Captions.parse("WEBVTT\n\n00:01.000 --> 00:05.000\n<v Mira>（小声）Go.</v>\n<v Jo>[shouting] Wait.</v>\n<v Mira>Okay.</v>");
+  assert.deepEqual(cues[0].parts, [
+    { name: "Mira", text: "Go." }, { name: "Jo", text: "Wait." }, { name: "Mira", text: "Okay." },
+  ]);
+  assert.deepEqual(split(cues).map(l => [l.raw, l.text]), [["（小声）", "Go."], ["[shouting]", "Wait."], ["", "Okay."]]);
+});
+
 test("each person in a shared caption gets a line", () => {
   const timed = Captions.parse("WEBVTT\n\n00:01.000 --> 00:05.000\n<v Mira>Where is it?</v>\n<00:03.000><v Jo>Over there.</v>");
   assert.deepEqual(split(timed).map((l) => [l.name, l.start, l.end]), [["Mira", 1, 3], ["Jo", 3, 5]]);
@@ -160,4 +168,57 @@ test("hearing nothing changes nothing, and what's heard is voiced in order", asy
   await lines.request(async () => replies.shift());
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual([known, placed], [1, ["h0-1", "h0-2"]]);
+});
+
+test("correcting a voice leaves this reading alone and replaces it on rewind", async () => {
+  const { Deck } = require("../web/deck.js");
+  const context = new (require("./stand_ins.js").Sound)();
+  const deck = new Deck({ context, delay: 3 });
+  deck.add({ at: 0, seconds: 6, dialogue: { name: "original", seconds: 6 }, background: { name: "rest", seconds: 6 } });
+  let voice = "first";
+  const requests = [];
+  const lines = new Lines({
+    ask: async rows => rows.map((r, i) => ({ ...r, who: i ? "Jo" : "Mira" })),
+    clip: async line => { requests.push(line.who); return { name: voice, seconds: 1 }; },
+    place: (line, buffer) => deck.line({ ...line, buffer, length: buffer.seconds }),
+    now: () => deck.now,
+  });
+  lines.load([cue(1, 2), cue(4, 5)]);
+  lines.hear(6);
+  await turn();
+  deck.tick();
+  context.currentTime = 1.4;
+  deck.tick();
+  voice = "second";
+  const match = line => line.who === "Mira";
+  lines.recast(deck, match);
+  assert.ok(context.heard.some(s => s.name === "first"));
+  deck.pause();
+  deck.seek(0.9);
+  lines.retry(id => deck.clips.has(id));
+  await turn();
+  deck.resume();
+  context.currentTime += 0.5;
+  deck.tick();
+  assert.ok(context.heard.some(s => s.name === "second"));
+  assert.ok(!context.heard.some(s => s.name === "first"));
+  assert.deepEqual(requests, ["Mira", "Jo", "Mira"]);
+  assert.equal(deck.stats.missed, 0);
+});
+
+test("a superseded request still in flight at the edit cannot undo the new voice", async () => {
+  const { lines, clips, at, placed } = setup();
+  lines.load([cue(1, 2), cue(4, 5)]);
+  lines.hear(6);
+  await turn();
+  at.now = 0.9;
+  lines.recast({ clips: new Map(), drop() {} }, l => l.start === 1);
+  assert.ok(clips[0].signal.aborted);
+  assert.equal(clips[1].signal.aborted, false);
+  assert.deepEqual(clips.map(c => c.line.start), [1, 4, 1], "replace the pending clip even with 100 ms left");
+  await turn();
+  assert.deepEqual(placed, []);
+  at.now = 0;
+  lines.retry(() => false);
+  assert.deepEqual(clips.map(c => c.line.start), [1, 4, 1]);
 });
