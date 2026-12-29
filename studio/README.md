@@ -34,13 +34,16 @@ the server. It listens on 127.0.0.1:8770 only. Use `--port` to change that.
    Rewind to before its start to hear the correction while the line is still buffered.
 
 With timed captions, a direction such as `[whispering]` or `（小声）` guides the reading without
-being spoken. In a shared caption, put each direction inside its speaker's turn. On a Mac a mood changes
-the pitch, speed and volume of the voice. It's still the same installed voice, not an actor.
+being spoken. In a shared caption, put each direction inside its speaker's turn. On a Mac a mood can change pitch, speed and volume. Some older system
+voices only support raising the pitch reliably. Try another voice if a line is hard to follow.
 
-In English and Hindi each speaker gets an unused installed voice near their own pitch while there are any
-left, and keeps it. If a language
-has fewer than four voices on your Mac, its first voice is offered again at other pitches. Correcting who
-said a line holds when you jump back, even if the line is cut slightly differently the second time.
+Studio uses the original pitch to help pick an unused voice when it has measurements for the available
+voices. Otherwise it assigns voices in order. A speaker keeps their voice until you change it. With
+fewer than four voices in a non-English language on a Mac, you may also see pitch variations of the
+first voice. For Hindi, a single Lekha voice can provide four different pitches.
+
+If you correct a speaker and jump back, Studio looks for the same line even if its start and end
+times moved slightly. A nearby or overlapping line can still be hard to identify.
 
 Turn the extension's dub off in the tab you share, or the studio will hear it as part of the show.
 Pausing here keeps up to two minutes of a shared tab. You can jump back about 30 seconds, and anywhere
@@ -68,7 +71,7 @@ Hindi included. It can't understand spoken Hindi or other languages yet, so load
   turn waits until its speaker pauses. After six seconds it's split at a sentence or a breath instead.
 - Mishearing is the main weakness. Captions give better words whenever you can get them. Korean came out
   worst on the test scenes, with about a fifth of its letters wrong. Japanese had about a seventh wrong. Songs, crowds or two people
-  talking at once will be worse than any of them.
+  talking at once can make recognition harder. Language changes and very short lines are also less reliable.
 - In a local test, the Python process peaked at just under 2 GB of resident memory over seven scenes. The
   browser and translation processes use additional memory.
 
@@ -90,7 +93,7 @@ Open **Manga to video** at the top. Use pages you made or have permission to use
    **Save project** keeps your work, pictures included, in one file.
 
 It moves a camera over the drawings. It doesn't animate the characters, remove the lettering in the
-bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. If only one voice is installed for a language, a Mac offers it at four pitches. On Windows everybody shares it.
+bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. Some Mac voices also offer alternate pitches for additional speakers.
 
 The preview and export use the same drawing code. Each shot lasts a whole number of frames for consistent timing. Pictures and voices stay in memory. The video passes through
 a temporary folder while ffmpeg joins it, and that folder is deleted straight after.
@@ -99,7 +102,9 @@ a temporary folder while ffmpeg joins it, and that folder is deleted straight af
 
 The sound's own clock runs everything. Each stretch of sound, each picture and each dubbed line has a
 position in the show, and playing is that clock minus one offset. Pausing and jumping only change the
-offset. Every jump also starts a new generation, and the server refuses answers from an old one.
+offset. Jumping outside the buffer starts a new generation. The server discards late answers from
+the previous one. It can reuse the last 400 translations during this watch, even after a jump.
+Stopping clears them.
 
 ## Check it
 

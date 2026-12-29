@@ -1,6 +1,6 @@
 # Mimicast
 
-Dub a video into a language you choose, or turn your own comic panels into a narrated video. **Mimicast 0.7.0** runs locally without an API key or pre-generated clips.
+Dub a video into a language you choose, or turn your own comic panels into a narrated video. **Mimicast 0.8.0** runs locally without an API key or pre-generated clips.
 
 | What you want | Where to start | Tradeoff |
 |---|---|---|
@@ -28,13 +28,15 @@ For subsequent runs, use the last command from the project root. Open the privat
 
 If speech comes in late, try **20 seconds** under **Play this far behind**. Correct a speaker and rewind to hear the new voice. A jump outside the buffer starts the wait again. At the end of a video, the last frame can stay up for two extra seconds so the final words can finish.
 
-The Studio server keeps up to 48 seconds each of the original mono mix and separated dialogue in memory for analysis. Stopping clears both histories. The browser has a separate playback buffer. The local Python process reached about 4 GB of resident memory in a Korean-to-Hindi test, before counting the browser. Studio keeps audio on the device. MP4 export uses temporary files. See the [Studio guide](studio/README.md) for tab synchronization, editing and playback limits.
+Studio keeps up to 48 seconds each of the original mono mix and separated dialogue for analysis. It also keeps the 400 most recent translations in memory so jumping back can reuse them. A match requires the same words and language pair. Studio still checks who spoke, the timing and the delivery. Stopping clears both audio histories and the translations.
+
+The Python process peaked around 2 GB of resident memory across seven generated scenes on one Mac. Browser buffers and translation processes use additional memory. Audio stays on the device. MP4 export uses temporary files. See the [Studio guide](studio/README.md) for tab synchronization, editing and playback limits.
 
 ## How the extension works
 
 YouTube works by default. On other sites, enable the extension for the current host. The extension usually prepares 15 seconds of speech ahead and can prepare up to 60 seconds at higher speeds or when synthesis takes longer.
 
-Local recognizes caption labels, including multiple speakers within a single cue, and keeps your manual corrections. It can adjust pace and volume to the line. Studio also uses [speaker matching](benchmarks/README.md#speaker-grouping-across-windows) from audio. Similar voices can still get mixed up. The extension does not capture tab audio or use a microphone.
+Local recognizes caption labels, including multiple speakers within a single cue, and keeps your manual corrections. Delivery changes pace and volume. On macOS, supported voices also change pitch with the mood. Studio also uses [speaker matching](benchmarks/README.md#speaker-grouping-across-windows) from audio. Similar voices can still get mixed up. The extension does not capture tab audio or use a microphone.
 
 | Checked | How |
 |-|-|
@@ -94,14 +96,16 @@ The panel follows the playing video, preferring the largest one when several pla
 
 ## Choose a language and delivery
 
-1. In the popup, select **Local**, a dub language and a voice, then **Save**. Restart the dub. A language with just one installed voice will use it for every speaker.
+1. In the popup, select **Local**, a dub language and a voice, then **Save**. Restart the dub. On a Mac, a non-English language with fewer than four voices can offer pitch variations of the first supported voice. For example, Hindi with Lekha offers the original, low, high and warm readings. They all use the same underlying voice.
 2. Check the source and target in the panel. Local uses matching captions when available. Otherwise it translates short groups as playback approaches. For files and unlabelled transcripts, unreliable detection can fall back to English. Use **Delivery and timing** to pick a source track or specify the language of a file.
 3. Switch back to a previous dub language to reuse the original timeline, speaker assignments and language-specific voices for the same captions. Translations stay in a bounded in-memory cache. Speech and cast data are saved locally.
 4. Choose **Follow captions**, **Plain**, **Soft** or **Energetic**. Automatic delivery uses punctuation and stage directions. In a shared caption, put a direction such as `[whispering]` inside the turn it belongs to. The voice skips the direction when reading aloud. The maximum compression setting controls how far playback can speed up a long reading. In the popup, **Compare two Local readings** plays the same words with and without direction. Listen to both before pressing **Reveal**.
 
-When translating Japanese or Korean into Hindi, Mimicast can check longer lines against an English translation on the Mac. If the meanings disagree, it translates that line through English. Short lines and systems without the extra language resources use direct translation. In a warm test on one Mac, eight Korean lines took 5.8 seconds with the check and 1.9 seconds without it. Allow extra time after starting or seeking.
+For English and Hindi, the translator clarifies some informal Japanese requests and short Korean refusals. For longer lines going into Hindi, it can compare the meaning with English on the Mac. The check looks for opposite actions such as arriving and departing. When it detects a conflict, it translates the line through English. Short lines use direct translation. If an optional check fails, a successful direct Hindi translation is kept.
 
-In one test, the check corrected “put out the fire” to “turn off the lights.” It can still miss names, short replies and transcription errors. One extra space in a Korean word changed “box” to “bed” in Hindi. When you have accurate captions, use them. If offline translation is unavailable, choose captions matching the target or install the language packs.
+The extra check takes time. In a warm test on one Mac, eight Korean lines took 5.8 seconds with the check and 1.9 seconds without it. Allow extra time for new lines after starting or seeking.
+
+The check corrected a Hindi train announcement from arrival to departure in a test export. Names, short replies and misheard words can still change the meaning. For instance, Studio once heard “Go ahead” as “Go to bed first” in Japanese. When you have accurate captions, use them. If offline translation is unavailable, choose captions matching the target or install the language packs.
 
 ## Windows setup (experimental)
 
@@ -186,7 +190,7 @@ Sarvam needs matching captions and a compatible voice for the language you choos
 
 - The extension needs timed captions. Use Studio to listen for speech when there are none.
 - The extension controls one video volume, so music and effects go quiet under each line too.
-- Pace and volume changes can miss the emotion of the original acting.
+- Some installed voices sound less clear at a higher pitch. Windows uses speed and volume only.
 - Protected streams, burned-in captions and unmarked ads can prevent dubbing.
 - Automatic captions can arrive in fragments and make the dub choppy.
 
@@ -206,7 +210,7 @@ With the Studio environment installed, run the complete audio and Studio suites 
 (cd studio && ../benchmarks/.venv/bin/python -m unittest discover -s tests && node --test tests/*.test.js)
 ```
 
-With Chrome for Testing available, run `node studio/tests/mix.js` to check the audio after a pause and at the end of a video. The [Studio checks](studio/README.md#check-it) cover full playback and video export with generated scenes.
+The [local translation checks](benchmarks/README.md#translation-without-speech-recognition) include a standalone Swift test and a comparison with the installed language packs. With Chrome for Testing available, run `node studio/tests/mix.js` to check the audio after a pause and at the end of a video. The [Studio checks](studio/README.md#check-it) cover full playback and video export with generated scenes.
 
 The page tests need Node 22 or newer. They use temporary ports and a fake provider. To check real speech with two installed English voices on a Mac, run `python3 benchmarks/local_watch.py`. See the [benchmark setup](benchmarks/README.md) for optional audio analysis.
 
