@@ -80,6 +80,14 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(tidy(" 빨간  상자"), "빨간 상자")
         self.assertEqual(tidy("OK 行こう"), "OK 行こう")
 
+    def test_word_break_errors_can_hide_in_an_exact_letter_match(self):
+        from measure_listening import compare_line
+        self.assertEqual(compare_line("상자는 비었다.", ["상 자는 비었다."]), (0, True))
+        self.assertEqual(compare_line("한 번 더", ["한번 더"]), (0, True))
+        self.assertEqual(compare_line("Hello, world!", ["Hello.", "World"]), (0, False))
+        self.assertEqual(compare_line("안녕.반가워", ["안녕", "반가워"]), (0, False))
+        self.assertEqual(compare_line("상자는 비었다.", ["상자는 비었어."]), (1, False))
+
     def test_korean_keeps_its_spaces_except_before_endings(self):
         say = lambda *tokens: tidy("".join(spaced(tokens)))
         self.assertEqual(say("왜", " 불", " 을", " 안", " ", "켜", " 요", "?"), "왜 불을 안 켜요?")

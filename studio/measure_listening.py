@@ -8,6 +8,7 @@
 """
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from time import perf_counter
@@ -42,6 +43,17 @@ def build(name):
     return after(scene("ja"), scene("ko")) if name == "mixed" else scene(name)
 
 
+def compare_line(expected, parts):
+    """Keep the character score comparable and flag word breaks it would miss."""
+    heard = " ".join(parts)
+    errors = distance(letters(expected), letters(heard))
+    # Punctuation and a turn boundary can both separate words.
+    def words(text):
+        return re.findall(r"[^\W_]+", text.lower())
+
+    return errors, errors == 0 and words(expected) != words(heard)
+
+
 def score(name, models, target, told=False, noise=1):
     dialogue, background, truth = build(name)
     mix = np.concatenate([dialogue + noise * background, np.zeros(2 * WINDOW, "float32")])
@@ -61,18 +73,21 @@ def score(name, models, target, told=False, noise=1):
         free += perf_counter() - began
         heard += lines
     names, wrong, missing, errors, size, exact = {}, 0, 0, 0, 0, 0
+    word_breaks_wrong = 0
     for line in truth:
         mine = [h for h in heard if line["start"] < (h["start"] + h["end"]) / 2 < line["end"]]
         missing += not mine
         size += len(letters(line["text"]))
-        apart = distance(letters(line["text"]), letters("".join(h["source"] for h in mine)))
+        apart, changed_breaks = compare_line(line["text"], [h["source"] for h in mine])
+        word_breaks_wrong += changed_breaks
         errors, exact = errors + apart, exact + (not apart)
         for h in mine:
             wrong += h["who"] is not None and names.setdefault(line["who"], h["who"]) != h["who"]
     inside = [h for h in heard if any(t["start"] < (h["start"] + h["end"]) / 2 < t["end"] for t in truth)]
     return {"scene": name, "target": target, "lines": len(truth), "heard_as": len(heard), "missing": missing,
             "invented": len(heard) - len(inside), "overlapping": sum(b["start"] < a["end"] for a, b in zip(heard, heard[1:])),
-            "letters_wrong": f"{100 * errors / size:.0f}%", "heard_exactly": exact, "wrong_speaker": wrong, "not_sure_who": sum(not h["who"] for h in heard), "speakers_merged": len(names) - len(set(names.values())),
+            "letters_wrong": f"{100 * errors / size:.0f}%", "heard_exactly": exact, "word_breaks_wrong": word_breaks_wrong,
+            "wrong_speaker": wrong, "not_sure_who": sum(not h["who"] for h in heard), "speakers_merged": len(names) - len(set(names.values())),
             "language": watch.listener.language(), "languages": sorted({h["language"] for h in heard}),
             "late": sum(s < 0 for s in spare), "least_spare_s": round(min(spare, default=0), 1),
             "slowest_listen_s": round(max(asked), 2)}, [(round(h["start"], 1), h["who"], h["source"], h["text"]) for h in heard]
