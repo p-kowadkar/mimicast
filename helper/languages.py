@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import unicodedata
 from pathlib import Path
 
 _lock = threading.Lock()
@@ -12,8 +13,10 @@ _slots = threading.BoundedSemaphore(2)
 _build = None
 # Speech recognition and plain captions often write a question as a statement, and Hindi then says it as one.
 # A question word makes it a question, unless it means "some" or "any", or sits inside a longer sentence.
+# いつ means "when" on its own, but can also be part of a pronoun or a verb in -itsuku.
+_WHEN = r"(?<![あこそど])(?!(?<=[一-龯い])いつ[かきくけこい])いつ"
 _ASKS = {
-    "ja": (re.compile(r"(誰|だれ|何|なに|どこ|いつ|どれ|どっち|どちら|いくつ|いくら)(?!.?[かも]|でも|にも|とか|より|まで)|どうして(?!も)|どう(?=です|だ|なっ|する)|なぜ|なんで(?!も)|(です|ます|でした|ました|ません)か$"),
+    "ja": (re.compile(rf"(誰|だれ|何|なに|どこ|{_WHEN}|どれ|どっち|どちら|いくつ|いくら)(?!.?[かも]|でも|にも|とか|より|まで)|どうして(?!も)|どう(?=です|だ|なっ|する)|なぜ|なんで(?!も)|(です|ます|でした|ました|ません)か$"),
            re.compile(r"[のだたうかすい]$"), re.compile(r"[かて](?=[、\s]*(わか|分か|知|教|覚|聞|見|気))|(なら|でも|ても|けど|から|ので)")),
     "ko": (re.compile(r"누가|누구(?!나|도|든|라도)|왜(?!냐|곡|소)|어디(?!나|든|선가|에나|에선가|라도)|언제(?!나|든|까지나)|무엇|무슨|뭐(?!든|라도)|뭘|어떻게|얼마나|어때"),
            re.compile(r"[요어아지니냐까나가죠데래해야]$"), re.compile(r"[는은던을]지|몰라|모르|니까|라고|다고|냐고")),
@@ -39,6 +42,7 @@ def executable():
             build = tempfile.TemporaryDirectory(prefix="mimicast-language-")
             try:
                 subprocess.run(["/usr/bin/swiftc", str(Path(__file__).with_name("translate.swift")),
+                                str(Path(__file__).with_name("meaning.swift")),
                                 "-o", str(Path(build.name) / "translate")],
                                capture_output=True, check=True, timeout=60)
             except (OSError, subprocess.SubprocessError):
@@ -82,6 +86,31 @@ def asked(text, source):
     return body + ("？" if source == "ja" else "?")
 
 
+def for_translation(text, source, target):
+    """Clarify a standalone turn without adding a subject or borrowing the previous speaker's words."""
+    line = asked(text, source)
+    if target not in ("en", "hi") or len(line) + len("ください") > 1000:
+        return line
+    if source == "ja":
+        # Lack of obligation, not a prohibition.
+        if re.fullmatch(r"[^。．.!?！？…]+(?<!く)なくていい(?:よ|です)?[。.!！]?", line):
+            before, _, ending = line.rpartition("なくていい")
+            return before + "なくてもいい" + ending
+        # A final -te kite or -te ite can otherwise read as a completed action or a fragment.
+        request = re.fullmatch(r"([^。．.!?！？…]+[てで][きい]て)([。.!！]?)", line)
+        if request and not re.search(r"(私|僕|俺|わたし|ぼく)[がは]", line):
+            return request[1] + "ください" + request[2]
+    if source == "ko":
+        # Short 안 + informal present can be mistaken for a command. Preserve the negation
+        # and use the polite ending only for unmarked -a, -eo and -yeo forms.
+        reply = re.fullmatch(r"(안 [가-힣]{1,5})([.!！]?)", line)
+        if reply and not reply[1].endswith(("다", "나", "자")):
+            syllables = unicodedata.normalize("NFD", reply[1])
+            if syllables[-1] in "\u1161\u1165\u1167" and "\u11bb" not in syllables:
+                return reply[1] + "요" + reply[2]
+    return line
+
+
 def translate(texts, source, target):
     """Preserve order, repetitions and empty sound cues. Never persist source dialogue."""
     source, target = base(source), base(target)
@@ -95,5 +124,6 @@ def translate(texts, source, target):
     size = 8 if source in _ASKS and target == "hi" else 32
     for pos in range(0, len(unique), size):
         group = unique[pos:pos + size]
-        translated.update(zip(group, _batch([asked(s, source) for s in group], source, target)))
+        prepared = [for_translation(s, source, target) for s in group]
+        translated.update(zip(group, _batch(prepared, source, target)))
     return [translated.get(s, s) for s in texts]

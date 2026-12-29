@@ -45,6 +45,45 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(languages.translate(["誰が来た。", "", "ごめん。", "誰が来た。"], "ja", "en"),
                              ["<誰が来た？>", "", "<ごめん。>", "<誰が来た？>"])
 
+    def test_japanese_requests_keep_the_listener_as_the_actor(self):
+        lines = ["外で待っていて。", "妹を呼んできて！", "予定を確認してきて", "先に行って。"]
+        with patch.object(languages, "_batch", side_effect=lambda texts, *_: texts):
+            for target in ("en", "hi"):
+                self.assertEqual(languages.translate(lines, "ja", target),
+                                 ["外で待っていてください。", "妹を呼んできてください！",
+                                  "予定を確認してきてください", "先に行って。"])
+
+    def test_lack_of_obligation_is_distinct_from_prohibition(self):
+        self.assertEqual(languages.for_translation("あなたは来なくていい。", "ja", "hi"), "あなたは来なくてもいい。")
+        for line in ("行かないで。", "行ってはいけない。", "行かなくていいの？", "行かなくてもいいよ。", "高くなくていい。"):
+            self.assertEqual(languages.for_translation(line, "ja", "hi"), line)
+
+    def test_short_korean_refusals_are_statements(self):
+        lines = ["안 들어가.", "안 마셔", "안 나가!", "안 나가!", "", "안 잡아."]
+        with patch.object(languages, "_batch", side_effect=lambda texts, *_: texts):
+            for target in ("en", "hi"):
+                self.assertEqual(languages.translate(lines, "ko", target),
+                                 ["안 들어가요.", "안 마셔요", "안 나가요!", "안 나가요!", "", "안 잡아요."])
+
+    def test_explicit_endings_leave_other_utterances_and_targets_alone(self):
+        controls = {
+            "ko": ["안 나가?", "안 가요.", "너는 안 가.", "가지 마.", "안 돼.", "안 갈래.", "안 가...",
+                   "안 갔어.", "안 하자.", "안 한다.", "안 할 거야.", "안 가. 기다려.", "안 돼요!", "문 안 열어."],
+            "ja": ["どこに行ってきて？", "待っていて…", "牛乳を買ってきてください。", "帰ってきて。寝たい。",
+                   "仕事をしていて、気づかなかった。", "私が待っていて。", "あ" * 996 + "ってきて"],
+        }
+        with patch.object(languages, "_batch", side_effect=lambda texts, *_: texts):
+            for src, lines in controls.items():
+                self.assertEqual(languages.translate(lines, src, "en"), lines)
+            for src, text in [("ko", "안 가."), ("ja", "立っていて。")]:
+                self.assertEqual(languages.translate([text], src, "fr"), [text])
+
+    def test_when_inside_a_japanese_word_does_not_make_a_question(self):
+        for text in ["思いつきました。", "すぐに追いつきます。", "あいつが来た。", "こいつは強い。"]:
+            self.assertEqual(languages.asked(text, "ja"), text)
+        for text in ["いつ追いつくの。", "次はいつ来ます。"]:
+            self.assertTrue(languages.asked(text, "ja").endswith("？"))
+
     def test_invalid_input_and_incomplete_translation_fail_closed(self):
         for code in (None, "english", "xx.", "", 3):
             with self.assertRaises(languages.TranslationError):

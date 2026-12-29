@@ -4,6 +4,7 @@ Positions are seconds on the page's own clock. A jump starts a new generation, a
 earlier one are refused, so nothing from the old place can be heard at the new one.
 """
 import threading
+from collections import OrderedDict
 
 import numpy as np
 
@@ -19,6 +20,7 @@ RATE = 44100
 HOP = 3 * RATE
 WINDOW = 2 * HOP
 KEEP = 48 * RATE
+TRANSLATION_LIMIT = 400
 SILENT = 1e-4
 KNOW = 4  # seconds of a line that are enough to tell who it is
 
@@ -50,6 +52,7 @@ class Watch:
     def __init__(self, split, people, speech, source, target, ears=None, translator=translate):
         self.split, self.people, self.speech, self.translator = split, people, speech, translator
         self.cast = Cast()
+        self.translations = OrderedDict()
         self.state = threading.RLock()
         self.splitting = threading.Lock()
         self.reading = threading.Lock()
@@ -174,19 +177,38 @@ class Watch:
             return self.finish(generation, spans, self.people.annotate(heard, rows, start=first / RATE))
 
     def finish(self, generation, spans, rows):
-        texts = [""] * len(rows)
+        # Keep words across seeks, but always re-evaluate names, delivery and timing.
+        keys = [(row["language"], self.target, row["text"]) for row in rows]
+        with self.state:
+            self.current(generation)
+            answers = {k: self.translations[k] for k in keys if k in self.translations}
+        pending = {}
+        for key in keys:
+            source, target, text = key
+            if source == target:
+                answers[key] = text
+            elif key not in answers:
+                pending.setdefault(source, {})[text] = key
         try:
-            for source in dict.fromkeys(r["language"] for r in rows):
-                mine = [i for i, r in enumerate(rows) if r["language"] == source]
-                for i, text in zip(mine, self.translator([rows[i]["text"] for i in mine], source, self.target)):
-                    texts[i] = text
+            for source, batch in pending.items():
+                translated = self.translator(list(batch), source, self.target)
+                if (not isinstance(translated, list) or len(translated) != len(batch)
+                        or any(not isinstance(t, str) or not t.strip() for t in translated)):
+                    raise TranslationError("Local translation lost a line.")
+                answers.update(zip(batch.values(), translated))
         except TranslationError as error:
             raise Problem(503, str(error)) from None
         voices = self.speech.backend(self.target).voices
         result = []
         with self.state:
             self.current(generation)
-            for span, row, text in zip(spans, rows, texts):
+            for span, row, key in zip(spans, rows, keys):
+                text = answers[key]
+                if key[0] != key[1]:
+                    self.translations[key] = text
+                    self.translations.move_to_end(key)
+                    if len(self.translations) > TRANSLATION_LIMIT:
+                        self.translations.popitem(last=False)
                 self.cast.join(row["who"])
                 line = {"id": span["id"], "start": span["start"], "end": span["end"], "room": span["room"],
                         "who": row["who"], "mood": row["mood"], "text": text, "source": row["text"],
@@ -239,6 +261,7 @@ class Watch:
     def close(self):
         with self.state:
             self.closed = True
+            self.translations.clear()
             self.dialogue, self.mixed = Tape(), Tape()
             self.tail = None
             self.lines = {}
