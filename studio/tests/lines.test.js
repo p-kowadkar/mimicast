@@ -169,3 +169,56 @@ test("hearing nothing changes nothing, and what's heard is voiced in order", asy
   await new Promise((r) => setTimeout(r, 5));
   assert.deepEqual([known, placed], [1, ["h0-1", "h0-2"]]);
 });
+
+test("correcting a voice leaves this reading alone and replaces it on rewind", async () => {
+  const { Deck } = require("../web/deck.js");
+  const context = new (require("./stand_ins.js").Sound)();
+  const deck = new Deck({ context, delay: 3 });
+  deck.add({ at: 0, seconds: 6, dialogue: { name: "original", seconds: 6 }, background: { name: "rest", seconds: 6 } });
+  let voice = "first";
+  const requests = [];
+  const lines = new Lines({
+    ask: async rows => rows.map((r, i) => ({ ...r, who: i ? "Jo" : "Mira" })),
+    clip: async line => { requests.push(line.who); return { name: voice, seconds: 1 }; },
+    place: (line, buffer) => deck.line({ ...line, buffer, length: buffer.seconds }),
+    now: () => deck.now,
+  });
+  lines.load([cue(1, 2), cue(4, 5)]);
+  lines.hear(6);
+  await turn();
+  deck.tick();
+  context.currentTime = 1.4;
+  deck.tick();
+  voice = "second";
+  const match = line => line.who === "Mira";
+  lines.recast(deck, match);
+  assert.ok(context.heard.some(s => s.name === "first"));
+  deck.pause();
+  deck.seek(0.9);
+  lines.retry(id => deck.clips.has(id));
+  await turn();
+  deck.resume();
+  context.currentTime += 0.5;
+  deck.tick();
+  assert.ok(context.heard.some(s => s.name === "second"));
+  assert.ok(!context.heard.some(s => s.name === "first"));
+  assert.deepEqual(requests, ["Mira", "Jo", "Mira"]);
+  assert.equal(deck.stats.missed, 0);
+});
+
+test("a superseded request still in flight at the edit cannot undo the new voice", async () => {
+  const { lines, clips, at, placed } = setup();
+  lines.load([cue(1, 2), cue(4, 5)]);
+  lines.hear(6);
+  await turn();
+  at.now = 0.9;
+  lines.recast({ clips: new Map(), drop() {} }, l => l.start === 1);
+  assert.ok(clips[0].signal.aborted);
+  assert.equal(clips[1].signal.aborted, false);
+  assert.deepEqual(clips.map(c => c.line.start), [1, 4, 1], "replace the pending clip even with 100 ms left");
+  await turn();
+  assert.deepEqual(placed, []);
+  at.now = 0;
+  lines.retry(() => false);
+  assert.deepEqual(clips.map(c => c.line.start), [1, 4, 1]);
+});

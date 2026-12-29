@@ -203,7 +203,8 @@
       const paused = this.state === "paused";
       this.hold(paused ? "paused" : "buffering");
       this.held = at;
-      for (const clip of this.clips.values()) {
+      for (const [id, clip] of this.clips) {
+        if (clip.superseded) { this.clips.delete(id); continue; }
         if (!this.heard(clip) && clip.start < at) continue;
         clip.playAt = clip.start;
         clip.outcome = clip.start >= at ? "" : "resume";

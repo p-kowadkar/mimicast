@@ -226,6 +226,8 @@
 
     // `to` is a position in the show, or for a file any time in it.
     async jump(to) {
+      if (this.edits) await this.edits;
+      if (this.closed) return;
       const at = this.element ? to - (offset || 0) : to;
       if (at >= this.deck.oldest && at <= this.deck.edge - 0.3) {
         this.picture.seek(this.deck.seek(at));
@@ -300,14 +302,17 @@
     options(select, [...(who ? [] : [["", "Not sure"]]), ...(show.people || []).map((p) => [p.who, nameOf(p.who)]), ["+", "Someone new"]], who);
   }
 
-  async function cast(change, match) {
-    const mine = show;
-    try {
-      const view = await call("/api/cast", { session: mine.session, generation: mine.generation, ...change });
-      if (mine !== show) return;
+  function cast(change, match) {
+    const mine = show, { generation } = mine;
+    const current = () => mine === show && generation === mine.generation;
+    // Save in click order, including when a viewer corrects a line and immediately rewinds.
+    mine.edits = (mine.edits || Promise.resolve()).then(async () => {
+      if (!current()) return;
+      const view = await call("/api/cast", { session: mine.session, generation, ...change });
+      if (!current()) return;
       people(view.people);
-      for (const line of mine.lines.redo(match)) mine.deck.drop(line.id);
-    } catch (error) { say(error.message, true); }
+      mine.lines.recast(mine.deck, match);
+    }).catch((error) => { if (current()) say(error.message, true); });
   }
 
   function list(lines) {

@@ -30,7 +30,8 @@ the server. It listens on 127.0.0.1:8770 only. Use `--port` to change that.
    itself while it's shared. Or press **Open a video file**.
 3. A shared tab doesn't say what time its video is at. Type the time it shows and press **Set** as it
    gets there. The half-second buttons nudge it. Files need none of this, and neither does listening.
-4. Give any speaker another voice, or fix who said a line. Lines still to come use the change.
+4. Give any speaker another voice, or fix who said a line. A line already playing can finish.
+   Rewind to before its start to hear the correction while the line is still buffered.
 
 With timed captions, a direction such as `[whispering]` or `（小声）` guides the reading without
 being spoken. In a shared caption, put each direction inside its speaker's turn. Installed voices
