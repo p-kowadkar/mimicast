@@ -101,6 +101,14 @@ test("a failed voice counts as missed and says why", async () => {
   assert.deepEqual([missed, failed], [["line at 1"], ["Voice failed."]]);
 });
 
+test("directions stick to one speaker without changing the cast or the spoken text", () => {
+  const cues = Captions.parse("WEBVTT\n\n00:01.000 --> 00:05.000\n<v Mira>（小声）Go.</v>\n<v Jo>[shouting] Wait.</v>\n<v Mira>Okay.</v>");
+  assert.deepEqual(cues[0].parts, [
+    { name: "Mira", text: "Go." }, { name: "Jo", text: "Wait." }, { name: "Mira", text: "Okay." },
+  ]);
+  assert.deepEqual(split(cues).map(l => [l.raw, l.text]), [["（小声）", "Go."], ["[shouting]", "Wait."], ["", "Okay."]]);
+});
+
 test("each person in a shared caption gets a line", () => {
   const timed = Captions.parse("WEBVTT\n\n00:01.000 --> 00:05.000\n<v Mira>Where is it?</v>\n<00:03.000><v Jo>Over there.</v>");
   assert.deepEqual(split(timed).map((l) => [l.name, l.start, l.end]), [["Mira", 1, 3], ["Jo", 3, 5]]);

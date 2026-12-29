@@ -106,10 +106,15 @@
     return found.length > 1 ? found : null;
   }
 
+  function hint(raw) {
+    return (decode(raw).replace(/<[^>]*>/g, "").match(/\[[^\]]{1,50}\]|\([^)]{1,50}\)|【[^】]{1,50}】|（[^）]{1,50}）/g) || []).join(" ").slice(0, 200);
+  }
+
   // What gets spoken for one caption, and by how many people if it says so.
   function speech(cue) {
     const { start, end, raw, source = raw } = cue;
-    const parts = [];
+    // Keep hints beside parts. The parts themselves identify saved corrections.
+    const parts = [], hints = [];
     const same = (a, b) => a && a.toLowerCase() === b.toLowerCase();
     const found = turns(source);
     if (!found) return { text: spoken(raw) };
@@ -119,11 +124,16 @@
       const at = turn.start / 1000;
       if (at >= start && (at < end || !(end > start))) part.start = at;
       const last = parts.at(-1);
-      if (last && same(part.name, last.name)) last.text += ` ${part.text}`;
-      else parts.push(part);
+      if (last && same(part.name, last.name)) {
+        last.text += ` ${part.text}`;
+        hints[hints.length - 1] = [hints.at(-1), hint(turn.text)].filter(Boolean).join(" ").slice(0, 200);
+      } else {
+        parts.push(part);
+        hints.push(hint(turn.text));
+      }
     }
     const text = parts.map((p, i) => (i < parts.length - 1 && !/\p{P}$/u.test(p.text) ? `${p.text}.` : p.text)).join(" ");
-    return parts.length > 1 ? { text, parts } : { text };
+    return parts.length > 1 ? { text, parts, ...(hints.some(Boolean) && { hints }) } : { text };
   }
 
   function finish(cues) {
@@ -266,7 +276,7 @@
     })));
   }
 
-  const api = { parse, fromNative, fromRows, transcriptLanguage, choose, spoken };
+  const api = { parse, fromNative, fromRows, transcriptLanguage, choose, spoken, hint };
   if (typeof module !== "undefined") module.exports = api;
   else root.MimicastCaptions = api;
 })(globalThis);

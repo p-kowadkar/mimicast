@@ -32,6 +32,10 @@ the server. It listens on 127.0.0.1:8770 only. Use `--port` to change that.
    gets there. The half-second buttons nudge it. Files need none of this, and neither does listening.
 4. Give any speaker another voice, or fix who said a line. Lines still to come use the change.
 
+With timed captions, a direction such as `[whispering]` or `（小声）` guides the reading without
+being spoken. In a shared caption, put each direction inside its speaker's turn. Installed voices
+vary in how much they can express through changes in speed and volume.
+
 Turn the extension's dub off in the tab you share, or the studio will hear it as part of the show.
 Pausing here keeps up to two minutes of a shared tab. You can jump back about 30 seconds, and anywhere
 in a file. A jump outside what's buffered starts the wait again.

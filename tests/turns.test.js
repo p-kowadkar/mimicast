@@ -248,6 +248,10 @@ s = helper.make_server(0, "", "parts-test", local=Voices()); print("port", s.ser
   await until(() => clips(solo).length === 3, 3000, "three single speakers");
   assert.deepEqual(clips(solo).sort(), [[0, "1", "Ready?"], [1, "2", "Yes!"], [2, "1", "Go."]]);
 
+  const directed = await startPage("directions", json3("<v Mira>[whispering] Wait.</v>\n<v Jo>[shouting] Here.</v>"));
+  const asked = directed.sent.filter((m) => m.type === "clip").map((m) => [m.body.text, m.body.hint]);
+  assert.deepEqual(asked, [["Wait.", "[whispering]"], ["Here.", "[shouting]"]]);
+
   const input = file(TWO, "MIRA: Later.");
   const p = await startPage("untimed", input);
   const initial = clips(p);

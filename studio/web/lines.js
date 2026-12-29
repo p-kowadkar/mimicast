@@ -20,7 +20,7 @@
       });
       cue.parts.forEach((part, i) => {
         const end = starts[i + 1] ?? cue.end;
-        if (end > starts[i]) lines.push({ start: starts[i], end, text: part.text, raw: "", name: part.name });
+        if (end > starts[i]) lines.push({ start: starts[i], end, text: part.text, raw: cue.hints?.[i] || "", name: part.name });
       });
     }
     lines.sort((a, b) => a.start - b.start);
