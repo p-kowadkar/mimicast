@@ -14,7 +14,7 @@ from scene_voices import SceneVoices  # noqa: E402
 from shared import Problem, Stale  # noqa: E402
 from studio import Server, Studio  # noqa: E402
 from voices import Cast, Speech  # noqa: E402
-from watch import HOP, RATE, WINDOW, Tape, Watch  # noqa: E402
+from watch import HOP, KEEP, RATE, WINDOW, Tape, Watch  # noqa: E402
 
 
 class FakeBackend:
@@ -81,6 +81,20 @@ class WatchTest(unittest.TestCase):
         np.testing.assert_allclose(whole.sum(axis=0), sound[:4 * HOP], atol=1e-6)
         np.testing.assert_allclose(watch.dialogue.read(0, 4 * HOP), whole[0], atol=1e-6)
 
+    def test_mix_and_dialogue_stay_aligned_after_the_history_fills(self):
+        watch = make()
+        sound = np.random.default_rng(9).uniform(-1, 1, KEEP + WINDOW).astype("float32")
+        for start in range(0, len(sound) - WINDOW + 1, HOP):
+            watch.window(0, start, sound[start:start + WINDOW])
+        for track in (watch.mixed, watch.dialogue):
+            self.assertEqual((track.start, track.end), (len(sound) - KEEP, len(sound)))
+        np.testing.assert_array_equal(watch.mixed.data, sound[-KEEP:])
+        np.testing.assert_allclose(watch.dialogue.data, sound[-KEEP:] * .75, atol=1e-6)
+
+        watch.begin(1, 90 * RATE)
+        for track in (watch.mixed, watch.dialogue):
+            self.assertEqual((track.start, track.end, track.data.size), (90 * RATE, 90 * RATE, 0))
+
     def test_silence_needs_no_model(self):
         watch = make(split=lambda pcm: self.fail("separated silence"))
         self.assertFalse(watch.window(0, 0, np.zeros(WINDOW, "float32")).any())
@@ -92,7 +106,7 @@ class WatchTest(unittest.TestCase):
         watch = make(split=split)
         with self.assertRaises(Stale):
             watch.window(0, 0, np.ones(WINDOW, "float32"))
-        self.assertEqual((watch.next, len(watch.dialogue.data)), (90 * RATE, 0))
+        self.assertEqual((watch.next, watch.dialogue.data.size, watch.mixed.data.size), (90 * RATE, 0, 0))
         with self.assertRaises(Stale):
             watch.begin(1, 0)
 
@@ -175,7 +189,8 @@ class WatchTest(unittest.TestCase):
         watch.captions(0, [cue("1", 0, 2)])
         watch.clip(0, "1")
         watch.close()
-        self.assertFalse(len(watch.dialogue.data) or watch.lines or watch.people.groups or watch.speech.saved)
+        self.assertEqual((watch.dialogue.data.size, watch.mixed.data.size), (0, 0))
+        self.assertFalse(watch.lines or watch.people.groups or watch.speech.saved)
         with self.assertRaises(Stale):
             watch.window(0, HOP, np.ones(WINDOW, "float32"))
 
