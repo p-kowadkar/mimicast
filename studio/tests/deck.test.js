@@ -138,3 +138,118 @@ test("a gap in the sound is refused", () => {
 test("neighbouring lines keep the original quiet in between", () => {
   assert.deepEqual(quiet([{ start: 1.04, end: 2, length: 0.5 }, { start: 2.1, end: 3, length: 1.4 }, { start: 9.04, end: 10, length: 1 }]), [[1, 3.5], [9, 10.04]]);
 });
+
+test("a shorter dub still covers the original words after pause, buffering or rewind", () => {
+  for (const how of ["pause", "wait", "jump"]) {
+    const { deck, context, line, run, place, add } = setup({ chunks: how === "wait" ? 2 : 5 });
+    line("short", 4, 0.6, 7);
+    deck.tick();
+    run(6.2);
+    if (how === "jump") deck.seek(5.5);
+    if (how === "pause") { deck.pause(); run(1); deck.resume(); }
+    if (how === "wait") { assert.equal(deck.state, "buffering"); add(); }
+    run(0.2);
+    assert.equal(place("short"), undefined, how);
+    assert.equal(deck.original.gain.at(context.currentTime), 0, how);
+    assert.equal(deck.background.gain.at(context.currentTime), 1);
+    run(1.6);
+    assert.equal(deck.original.gain.at(context.currentTime), 1);
+  }
+});
+
+test("late speech stays covered to its actual end and resumes at the right word", () => {
+  const { context, deck, run, line, place } = setup();
+  deck.tick();
+  run(4.2);
+  assert.ok(line("late", 4));
+  run(0.45);
+  const into = place("late").into;
+  deck.pause();
+  run(0.5);
+  deck.resume();
+  run(0.06);
+  near(place("late").into, into + 0.01);
+  run(0.46);
+  assert.ok(place("late"));
+  assert.equal(deck.original.gain.at(context.currentTime), 0);
+  run(0.18);
+  assert.equal(deck.original.gain.at(context.currentTime), 1);
+  deck.seek(3.8);
+  run(0.45);
+  near(place("late").into, 0.2);
+});
+
+test("a missed line keeps the original until a rewind can replay it", () => {
+  const { context, deck, run, line, place } = setup();
+  deck.tick();
+  run(6);
+  assert.equal(line("miss", 5, 0.7, 7), false);
+  deck.pause();
+  deck.resume();
+  run(0.1);
+  assert.equal(deck.original.gain.at(context.currentTime), 1);
+  deck.seek(4.5);
+  run(0.7);
+  assert.ok(place("miss"));
+  assert.equal(deck.original.gain.at(context.currentTime), 0);
+});
+
+test("finish lets the last word play over the last frame, including across a pause", () => {
+  const { context, deck, run, line, place } = setup({ chunks: 1 });
+  line("last", 2.6, 1, 3);
+  deck.finish();
+  deck.tick();
+  run(3.3);
+  assert.equal(deck.state, "playing");
+  near(deck.now, 3);
+  near(place("last").into, 0.65);
+  deck.pause();
+  run(1);
+  assert.equal(context.heard.length, 0);
+  deck.resume();
+  run(0.11);
+  near(place("last").into, 0.71);
+  run(0.32);
+  assert.equal(deck.state, "ended");
+  near(deck.now, 3);
+  assert.equal(context.heard.length, 0);
+  assert.equal(deck.stats.started, 1);
+  deck.seek(2.5);
+  run(0.3);
+  near(place("last").into, 0.15);
+});
+
+test("finish never cuts the original early or waits on an unrelated future caption", () => {
+  const { deck, run, line, place } = setup({ chunks: 1 });
+  line("future", 3.2, 1);
+  deck.finish();
+  deck.tick();
+  run(3.03);
+  assert.ok(place("voice"));
+  run(0.08);
+  assert.equal(deck.state, "ended");
+  assert.equal(deck.stats.started, 0);
+});
+
+test("resuming before the initial buffer is full still waits for the chosen delay", () => {
+  const { deck } = setup({ chunks: 1 });
+  deck.tick(6);
+  deck.pause();
+  deck.resume(6);
+  assert.equal(deck.state, "buffering");
+  deck.tick(14);
+  assert.equal(deck.state, "playing");
+});
+
+test("a truncated file bounds the final hold and an empty source can finish", () => {
+  const { deck, line, run } = setup({ chunks: 1 });
+  line("long", 2.8, 60);
+  deck.finish();
+  deck.tick();
+  run(5.1);
+  assert.equal(deck.state, "ended");
+  deck.clear(0);
+  deck.finish();
+  deck.tick();
+  assert.equal(deck.state, "ended");
+});

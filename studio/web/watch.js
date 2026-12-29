@@ -220,7 +220,7 @@
     }
 
     async resume() {
-      this.deck.resume();
+      this.deck.resume(this.head);
       if (this.idle) { this.idle = false; await this.element.play(); this.last = null; this.from = this.feed.end / RATE; this.open = true; }
     }
 
