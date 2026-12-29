@@ -1,11 +1,13 @@
 import random
+import re
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np  # noqa: E402
-from listen import LONG, RATE, Listener, agreed, breaths, cut, distance, join, part, spaced, tidy, written  # noqa: E402
+from listen import (LONG, RATE, Listener, agreed, breaths, cut, distance, join, likelihood, once, part,  # noqa: E402
+                    readings, spaced, tidy, timed, written)
 from shared import Problem, Stale  # noqa: E402
 from test_studio import make  # noqa: E402
 from watch import HOP, WINDOW  # noqa: E402
@@ -37,17 +39,26 @@ class FakeEars:
                     if b - first > 0 and a - first < len(pcm) / RATE]
         return found
 
-    def words(self, pcm, language=""):
-        self.asked.append(language)
-        if self.during:
-            self.during()
+    def hear(self, pcm, language):
+        """Asked for the wrong language, it still writes the letters it hears."""
         on = np.flatnonzero(np.abs(pcm) > .05)
         time = (pcm.astype(float) - .1) * 1000
         first, last = time[on[0]], time[on[-1]]
         marks = np.arange(np.ceil(first / STEP - .01), np.ceil(last / STEP - .01)) * STEP
-        # Asked for the wrong language, it still writes the letters it hears.
-        return {"tokens": [f" {MARK[self.language(first)]}{m:.1f}" for m in marks], "times": [on[0] / RATE + m - first for m in marks],
-                "language": language or self.language(first), "emotion": "neutral", "event": self.event}
+        tokens = [f" {MARK[self.language(first)]}{m:.1f}" for m in marks]
+        return {"tokens": tokens, "text": "".join(tokens), "times": [on[0] / RATE + m - first for m in marks],
+                "language": language or self.language(first)}
+
+    def words(self, takes, *languages):
+        self.asked += [(language, len(takes)) for language in languages]
+        if self.during:
+            self.during()
+        return {code: [self.hear(pcm, code) for pcm, _ in takes] for code in languages}
+
+    def settle(self, results, language):
+        best = results[agreed([r["text"] for r in results])[0]]
+        # Words are timed in the first take.
+        return {**best, "times": results[0]["times"], "language": language, "emotion": "neutral", "event": self.event}
 
 
 def whole(pcm):
@@ -93,6 +104,38 @@ class PiecesTest(unittest.TestCase):
         self.assertEqual(say("왜", " 불", " 을", " 안", " ", "켜", " 요", "?"), "왜 불을 안 켜요?")
         self.assertEqual(say(" 있", " 었", " 어", "요", "."), "있었어요.")
         self.assertEqual(say("그", "럼", " 어", "제", " 어", "디", "에"), "그럼 어제 어디에")
+
+    def test_a_lone_syllable_joins_the_next_unless_it_is_a_word(self):
+        for wrong, right in (("상 자는 비었어요", "상자는 비었어요"), ("기 차가 떠 나요", "기차가 떠나요"), ("조용 해요", "조용해요"),
+                             ("넘어 졌어", "넘어졌어"), ("다 리가 아파", "다리가 아파"), ("올 지도 몰라", "올지도 몰라")):
+            self.assertEqual("".join(spaced(re.split("(?= )", wrong))), right)
+        for text in ("이 길로 두 번 더 가 봐", "우리가 졌어", "아, 네 시야", "본 것 같아", "빨리 해", "지도 어디 있어?", "안 해요",
+                     "라면 먹고 갈래?", "말을 할 줄은 몰랐어", "둘 다 조용히 해", "왜 안 와?"):
+            self.assertEqual("".join(spaced(re.split("(?= )", text))), text)
+
+    def test_a_syllable_written_twice_at_once_is_said_once(self):
+        self.assertEqual(once([" 거예요", "요", "."], [0, .06, .12]), ([" 거예요", "."], [.06, .12]))
+        self.assertEqual(once([" 어", "어요"], [0, .06]), ([" 어요"], [.06]))
+        self.assertEqual(once(["네", " 네"], [0, .3])[0], ["네", " 네"])
+        self.assertEqual(once([" ", "를", "は", "は"], [0, .06, .12, .18])[0], [" ", "를", "は", "は"])
+
+    def test_every_take_has_a_say_in_each_reading(self):
+        def take(*frames):  # a pause, then tokens 1 to 7
+            scores = np.full((len(frames), 8), .001)
+            for row, likely in zip(scores, frames):
+                for token, p in likely.items():
+                    row[token] = p
+            return np.log(scores / scores.sum(axis=1, keepdims=True))
+        first = take({0: 1}, {1: .55, 2: .45}, {0: 1}, {3: 1}, {3: 1}, {0: 1}, {3: 1})
+        second = take({2: .9, 1: .1}, {0: 1}, {3: 1}, {0: 1}, {3: 1})
+        self.assertEqual(readings(first)[0], (1, 3, 3))
+        self.assertIn((2, 3, 3), readings(first))
+        both = lambda said: likelihood(first, said) + likelihood(second, said)
+        self.assertGreater(both((2, 3, 3)), both((1, 3, 3)))
+        self.assertGreater(likelihood(first, (1, 3, 3)), likelihood(first, (1, 3)))  # a repeat needs a pause
+        self.assertEqual(timed(first, (1, 3, 3)), [1, 3, 6])
+        self.assertEqual((timed(first, ()), readings(take({0: 1}, {0: 1}))[0]), ([], ()))
+        self.assertAlmostEqual(np.logaddexp.reduce([likelihood(take({1: .5, 0: .5}), s) for s in ((), (1,))]), 0, 1)
 
     def test_the_reading_most_like_the_others_is_kept(self):
         self.assertEqual([distance(*p) for p in (("", "ab"), ("abc", "abc"), ("kitten", "sitting"))], [2, 0, 3])
@@ -169,26 +212,23 @@ class ListenerTest(unittest.TestCase):
 
     def test_a_short_unclear_line_is_read_in_the_language_of_the_show(self):
         ears = FakeEars()
-        hear = ears.words
+        hear = ears.hear
         # Too short to be sure of. It's called Chinese, and the readings in every language are poor.
-        ears.words = lambda pcm, language="": ({**hear(pcm, language), "language": language or "zh", "tokens": ["あ中w가"]}
-                                               if len(pcm) < 1.4 * RATE else hear(pcm, language))
+        ears.hear = lambda pcm, language: ({**hear(pcm, language), "language": language or "zh", "text": "あ中w가"}
+                                           if len(pcm) < 1.4 * RATE else hear(pcm, language))
         lines, _ = run(ears, talk([(1, 4), (5, 8), (10, 10.6), (13, 16)], 20))
         self.assertEqual([line["language"] for line in lines], ["ja"] * 4)
 
     def test_a_wrong_first_guess_about_the_language_is_noticed(self):
         ears = FakeEars(lambda t: "ko")
-        hear = ears.words
-        ears.words = lambda pcm, language="": hear(pcm, language) if language else {**hear(pcm), "language": "ja"}
+        hear = ears.hear
+        ears.hear = lambda pcm, language: hear(pcm, language) if language else {**hear(pcm, ""), "language": "ja"}
         lines, listener = run(ears, talk([(1, 3), (4, 6), (7, 9)], 12))
         self.assertEqual({line["language"] for line in lines}, {"ko"})
         self.assertEqual(listener.language(), "ko")
 
     def test_a_reading_is_timed_from_where_it_was_cut(self):
-        ears = FakeEars()
-        hear = ears.words
-        ears.words = lambda pcm, language="": hear(pcm, language)
-        pcm = talk([(1, 9)], 12)
+        ears, pcm = FakeEars(), talk([(1, 9)], 12)
         for mixed in (None, pcm):
             lines = Listener(ears, "ja").listen(pcm, 0, True, mixed)
             self.assertEqual(lines[1]["text"].split()[0], f"あ{lines[1]['start'] / RATE:.1f}")
@@ -196,14 +236,13 @@ class ListenerTest(unittest.TestCase):
     def test_the_full_mix_is_only_used_beside_the_clean_dialogue(self):
         ears, pcm = FakeEars(), talk([(1, 3)], 6)
         Listener(ears, "ja").listen(pcm, 0, True)
-        alone = len(ears.asked)
         Listener(ears, "ja").listen(pcm, 0, True, pcm)
-        self.assertEqual((alone, len(ears.asked) - alone), (3, 5))
+        self.assertEqual(ears.asked, [("ja", 3), ("ja", 5)])
 
     def test_a_chosen_language_is_used_from_the_start(self):
         ears = FakeEars()
         run(ears, talk([(1, 2)], 5), language="ko")
-        self.assertEqual(set(ears.asked), {"ko"})
+        self.assertEqual({code for code, _ in ears.asked}, {"ko"})
         with self.assertRaises(Problem) as caught:
             Listener(ears, "hi")
         self.assertIn("captions", str(caught.exception))
