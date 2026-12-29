@@ -73,7 +73,6 @@ class Studio:
             raise Problem(503, self.models.error)
         watch = self.make(self.models.split, self.models.people(), self.speech,
                           text(body, "source", 12, empty=True), text(body, "target", 12), self.models.ears)
-        watch.cast.pitch = watch.people.pitch
         with self.lock:
             if self.watch and self.clock() - self.seen < IDLE and not body.get("replace"):
                 raise Problem(409, "The studio is already playing in another tab.")

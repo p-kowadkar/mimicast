@@ -120,6 +120,13 @@ class WatchTest(unittest.TestCase):
         sound = np.repeat(np.array([.3, -.3, .3], "float32"), 2 * RATE)
         watch.window(0, 0, sound)
 
+    def test_a_direct_watch_uses_the_same_pitch_picker_as_the_server(self):
+        watch = make()
+        watch.speech.backend("en").voices = {n: (n, "US", n) for n in ("Samantha", "Karen", "Daniel")}
+        watch.people.groups["Jo"] = {"line": (None, 130, 1)}
+        [line] = watch.captions(0, [cue("next", 10, 12, name="Jo")])
+        self.assertEqual(line["voice"], "Daniel")
+
     def test_speakers_return_and_keep_different_voices(self):
         watch = make(source="ja")
         self.hear(watch)

@@ -51,7 +51,7 @@ class Tape:
 class Watch:
     def __init__(self, split, people, speech, source, target, ears=None, translator=translate):
         self.split, self.people, self.speech, self.translator = split, people, speech, translator
-        self.cast = Cast()
+        self.cast = Cast(people.pitch if people is not None else None)
         self.translations = OrderedDict()
         self.state = threading.RLock()
         self.splitting = threading.Lock()
