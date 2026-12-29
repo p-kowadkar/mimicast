@@ -285,3 +285,21 @@ For local unit tests, install the repository's test dependencies first.
 node --test live.test.js
 .venv/bin/python -m unittest test_benchmark
 ```
+
+## Translation without speech recognition
+
+From the project root, use the same Mac developer tools and installed translation packs as the helper.
+The first check uses fixed English sentences and needs no language packs. The second uses only
+invented Japanese and Korean lines. Pass --source ko or --target hi to narrow the language pairs.
+
+```sh
+checks=$(mktemp -d)
+swiftc helper/meaning.swift tests/meaning_checks.swift -o "$checks/meaning"
+"$checks/meaning"
+python3 benchmarks/translation.py --lines
+```
+
+Compare who acts, requests versus statements, negation and direction with the intended meaning.
+The descriptions are guides for review. This targeted set does not measure overall translation
+accuracy. The first eight lines include compilation on the first call in the process. The warm
+run translates all sixteen lines per source, with no recognition, voice synthesis or playback time.
