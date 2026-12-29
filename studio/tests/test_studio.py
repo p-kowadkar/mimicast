@@ -310,6 +310,17 @@ class CastTest(unittest.TestCase):
             cast.choose("Jo", "en", "z", {"a": 0})
 
 
+    def test_missing_pitch_respects_another_speakers_manual_choice(self):
+        voices = {n: (n, "US", n) for n in ("Samantha", "Karen", "Daniel")}
+        cast = Cast(lambda _: None)
+        cast.join("Mina")
+        self.assertEqual(cast.voice("Mina", "en", voices), "Karen")
+        cast.choose("Mina", "en", "Daniel", voices)
+        cast.join("Jo")
+        self.assertEqual(cast.voice("Jo", "en", voices), "Karen")
+        self.assertEqual(cast.voice("Mina", "en", voices), "Daniel")
+        self.assertEqual(cast.voice(None, "en", voices), "Samantha")
+
     def test_people_get_an_unused_voice_near_their_own_and_keep_it(self):
         voices = {n: (n, "US", n) for n in ("Samantha", "Karen", "Daniel", "Rishi", "Fred")}
         heard = {"deep": 105, "man": 130, "woman": 200}

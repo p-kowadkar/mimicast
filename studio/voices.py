@@ -47,15 +47,24 @@ class Cast:
         if who not in self.people:
             return names[0]
         if self.given.get((language, who)) not in voices:
-            self.given[language, who] = self.nearest(who, language, voices) or self.in_turn(who, names)
+            self.given[language, who] = self.nearest(who, language, voices) or self.in_turn(who, language, names)
         return self.given[language, who]
 
-    def in_turn(self, who, names):
+    def used(self, language):
+        return {self.chosen.get((language, p)) or self.given.get((language, p)) for p in self.people}
+
+    def in_turn(self, who, language, names):
         # Use the default voice last, before the first known speaker has to share.
         first = self.people.index(who) + 1
         turns = [names[(first + i) % len(names)] for i in range(len(names))]
-        taken = set(self.given.values()) if self.pitch else ()
-        return next((name for name in turns if name not in taken), turns[0])
+        if not self.pitch:
+            return turns[0]
+        taken = self.used(language)
+        if turns[0] not in taken:
+            return turns[0]
+        # A manual edit took the usual slot. Reuse the freed slot before the fallback voice.
+        return next((name for name in turns if name != names[0] and name not in taken),
+                    names[0] if names[0] not in taken else turns[0])
 
     def nearest(self, who, language, voices):
         """An unused voice about as high as the original one. Newer voices count as five semitones nearer."""
@@ -65,7 +74,7 @@ class Cast:
         heights = {ident: height(voices[ident][0]) for ident in voices}
         if None in heights.values():
             return None
-        used = {self.chosen.get((language, p)) or self.given.get((language, p)) for p in self.people}
+        used = self.used(language)
         free = [ident for ident in list(voices)[1:] if ident not in used]
         return min(free, default=None, key=lambda ident: abs(heights[ident] - 12 * log2(hz))
                    + 5 * (voices[ident][0] not in PREFERRED))
