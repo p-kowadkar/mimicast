@@ -162,6 +162,10 @@ nonempty ID. Otherwise it is `missed`. A pair from different speakers given the 
 `unanswered` counts individual lines without a prediction. These fixtures exercise grouping, not
 segmentation or real actors. Some dialogue repeats. No viewer recordings are used.
 
+Studio compares voice features first. Once an anonymous speaker has two or more pitch measurements,
+a change outside their usual range can weaken the match. A similar pitch alone cannot identify a
+speaker. Check both false merges and missed returns because expressive speech can change register.
+
 ## Corrections as speaker references
 
 Run `.venv/bin/python references.py` with the same local models. Each of
