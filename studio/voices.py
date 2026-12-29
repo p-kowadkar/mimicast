@@ -3,22 +3,37 @@ import json
 import threading
 from collections import OrderedDict
 from contextlib import contextmanager
+from math import log2
 from weakref import WeakValueDictionary
 
 import shared  # noqa: F401  (puts the helper on the path)
 from shared import Problem
-from speech import Cancelled, SpeechError, local_speech
+from speech import PREFERRED, TONES, Cancelled, SpeechError, local_speech
 
 AT_ONCE = 3  # one Mac voice engine gains nothing from more
 KEEP_BYTES = 48 * 1024 * 1024
+# How high the installed Mac voices speak, in Hz, measured on a question and an answer.
+PITCH = {"Samantha": 181, "Karen": 192, "Daniel": 132, "Rishi": 115, "Moira": 193, "Tessa": 188, "Aman": 131, "Tara": 199,
+         "Eddy": 133, "Flo": 260, "Fred": 106, "Grandma": 126, "Grandpa": 104, "Kathy": 212, "Ralph": 79, "Reed": 116,
+         "Rocko": 90, "Sandy": 305, "Shelley": 196, "Lekha": 239}
+MOVED = {"low": -5, "high": 3, "warm": -2.5}  # semitones, for the extra tones of one voice
+assert set(MOVED) == {tone for tone, _ in TONES}
+
+
+def height(name):
+    """Semitones above 1 Hz, or None for a voice that hasn't been measured."""
+    short, _, tone = name.partition(", ")
+    return 12 * log2(PITCH[short]) + MOVED.get(tone, 0) if short in PITCH else None
 
 
 class Cast:
     """People keep their number when the language changes, even if that language has one voice."""
 
-    def __init__(self):
+    def __init__(self, pitch=None):
         self.people = []
         self.chosen = {}
+        self.pitch = pitch  # tells how high somebody speaks in the original, in Hz
+        self.given = {}
 
     def join(self, who):
         if who and who not in self.people:
@@ -31,8 +46,29 @@ class Cast:
             return picked
         if who not in self.people:
             return names[0]
+        if self.given.get((language, who)) not in voices:
+            self.given[language, who] = self.nearest(who, language, voices) or self.in_turn(who, names)
+        return self.given[language, who]
+
+    def in_turn(self, who, names):
         # Use the default voice last, before the first known speaker has to share.
-        return names[(self.people.index(who) + 1) % len(names)]
+        first = self.people.index(who) + 1
+        turns = [names[(first + i) % len(names)] for i in range(len(names))]
+        taken = set(self.given.values()) if self.pitch else ()
+        return next((name for name in turns if name not in taken), turns[0])
+
+    def nearest(self, who, language, voices):
+        """An unused voice about as high as the original one. Newer voices count as five semitones nearer."""
+        hz = self.pitch and self.pitch(who)
+        if not hz:
+            return None
+        heights = {ident: height(voices[ident][0]) for ident in voices}
+        if None in heights.values():
+            return None
+        used = {self.chosen.get((language, p)) or self.given.get((language, p)) for p in self.people}
+        free = [ident for ident in list(voices)[1:] if ident not in used]
+        return min(free, default=None, key=lambda ident: abs(heights[ident] - 12 * log2(hz))
+                   + 5 * (voices[ident][0] not in PREFERRED))
 
     def choose(self, who, language, voice, voices):
         if who not in self.people:

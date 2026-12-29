@@ -161,6 +161,16 @@ class WatchTest(unittest.TestCase):
         again = watch.captions(0, [cue("4", 2.5, 3.5)])
         self.assertEqual(again[0]["who"], "Mina")
 
+    def test_a_correction_survives_a_jump_that_moves_the_line(self):
+        watch = make()
+        self.hear(watch)
+        watch.captions(0, [cue("1", 0, 2), cue("2", 2, 4)])
+        watch.correct(0, "2", "Mina")
+        watch.begin(1, 0)
+        watch.window(1, 0, np.repeat(np.array([.3, -.3, .3], "float32"), 2 * RATE))
+        lines = watch.captions(1, [cue("a", .1, 1.9), cue("b", 2.15, 3.9), cue("c", 4.1, 6)])
+        self.assertEqual([r["who"] for r in lines], ["voice-1", "Mina", "voice-1"])
+
     def test_clips_are_reused_and_stop_after_a_jump(self):
         watch = make()
         self.hear(watch)
@@ -248,6 +258,23 @@ class CastTest(unittest.TestCase):
         self.assertEqual(cast.voice("Jo", "en", {"a": 0, "b": 0}), "a")
         with self.assertRaises(Problem):
             cast.choose("Jo", "en", "z", {"a": 0})
+
+
+    def test_people_get_an_unused_voice_near_their_own_and_keep_it(self):
+        voices = {n: (n, "US", n) for n in ("Samantha", "Karen", "Daniel", "Rishi", "Fred")}
+        heard = {"deep": 105, "man": 130, "woman": 200}
+        cast = Cast(heard.get)
+        for who in ("woman", "man", "deep", "unknown"):
+            cast.join(who)
+        given = [cast.voice(w, "en", voices) for w in cast.people]
+        self.assertEqual(given, ["Karen", "Daniel", "Rishi", "Fred"])
+        heard["man"] = 300
+        self.assertEqual([cast.voice(w, "en", voices) for w in cast.people], given)
+        self.assertEqual(cast.voice(None, "en", voices), "Samantha")
+        cast.choose("man", "en", "Fred", voices)
+        self.assertEqual(cast.voice("man", "en", voices), "Fred")
+        # A voice nobody has measured puts everybody back in the usual order.
+        self.assertEqual(cast.voice("man", "hi", {"x": ("New", "IN", "New"), "y": ("Lekha", "IN", "Lekha")}), "x")
 
 
 class Models:

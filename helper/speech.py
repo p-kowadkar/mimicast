@@ -20,6 +20,15 @@ EFFECTS = {"Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", 
            "Jester", "Junior", "Organ", "Superstar", "Trinoids", "Whisper", "Wobble", "Zarvox"}
 
 
+# These old voices drop by octaves when lowered at all, so they are only ever raised.
+STIFF = {"Eddy", "Flo", "Grandma", "Grandpa", "Reed", "Rocko", "Sandy", "Shelley"}
+# A language with too few voices offers its first one again at other pitches, so people can be told apart.
+ENOUGH = 4
+TONES = (("low", -4), ("high", 6), ("warm", -2))
+ROOM = .7  # lowered voices are made quieter first, or their peaks are cut off
+QUIETER = 2.29  # how much quieter that comes out
+
+
 class Cancelled(Exception):
     """Whoever asked has gone, for example after a jump in the video. Nobody is left to tell."""
 
@@ -49,7 +58,14 @@ def english_voices(listing, language="en"):
     def rank(ident):
         short = voices[ident][0]
         return (PREFERRED.index(short) if short in PREFERRED else len(PREFERRED), ident)
-    return {key: voices[key] for key in sorted(voices, key=rank)}
+    voices = {key: voices[key] for key in sorted(voices, key=rank)}
+    if voices and language != "en":
+        first = next(iter(voices))
+        short, region, name = voices[first]
+        if short not in STIFF:
+            for tone, _ in TONES[:max(0, ENOUGH - len(voices))]:
+                voices[f"{first}-{tone}"] = (f"{short}, {tone}", region, name)
+    return voices
 
 
 def check_wav(audio):
@@ -88,6 +104,8 @@ def render(command, text, gone=None, limit=30):
 
 
 class SystemSpeech:
+    bends = False  # whether lines can be spoken at another pitch
+
     def __init__(self):
         self.voices = {}
         self.languages = {}
@@ -140,7 +158,7 @@ class SystemSpeech:
             raise SpeechError(400, "There is no dialogue to speak.")
         if mood == "auto":
             mood = delivery.infer(text)
-        pace, gain = delivery.PRESETS.get(mood, (175, 1))
+        pace, gain, pitch = delivery.PRESETS.get(mood, (175, 1, 0))
         if room is not None and room > 0:
             # Quantize rates so a short timing adjustment can reuse the same audio.
             words = max(len(text.split()), len(re.findall(r"[ぁ-ヿ一-鿿]", text)) / 2)
@@ -148,6 +166,10 @@ class SystemSpeech:
             pace = max(pace, needed)
         options = {"rate": pace, "gain": gain} if (pace, gain) != (175, 1) else {}
         ident = self.require(voice)
+        short, _, tone = self.voices[ident][0].partition(", ")
+        pitch += dict(TONES).get(tone, 0)
+        if self.bends and pitch and (pitch > 0 or short not in STIFF):
+            options["pitch"] = pitch
         locale = "en-US" if self.language == "en" else f"{self.language}-{self.voices[ident][1]}"
         return {"provider": "local", "model": self.engine, **options, "language_code": locale,
                 "speaker": ident, "text": text, "speech_sample_rate": RATE}
@@ -163,11 +185,13 @@ class SystemSpeech:
         except (OSError, subprocess.SubprocessError):
             raise SpeechError(503, "Local speech failed. Check the installed voice or choose another.") from None
         check_wav(audio)
-        return delivery.amplify(audio, body.get("gain", 1))
+        lowered = QUIETER if body.get("pitch", 0) < 0 else 1
+        return delivery.amplify(audio, body.get("gain", 1) * lowered)
 
 
 class MacSpeech(SystemSpeech):
     engine = "macos-say-v1"
+    bends = True
 
     def discover(self):
         if sys.platform != "darwin":
@@ -187,8 +211,11 @@ class MacSpeech(SystemSpeech):
 
     def render_line(self, name, body, output, gone):
         speed = ["-r", str(body["rate"])] if "rate" in body else []
+        # The dialogue has had every command taken out by now. These are the only ones the voice sees.
+        pitch = body.get("pitch", 0)
+        tone = (f"[[volm {ROOM}]]" if pitch < 0 else "") + (f"[[pbas {pitch:+d}]]" if pitch else "")
         render([SAY, "-v", name, *speed, "--file-format=WAVE", f"--data-format=LEI16@{RATE}",
-                "-o", str(output)], body["text"].encode(), gone)
+                "-o", str(output)], (tone + body["text"]).encode(), gone)
 
 
 class WindowsSpeech(SystemSpeech):
