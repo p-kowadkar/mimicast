@@ -74,6 +74,7 @@ def cluster(embeddings):
 class Listener:
     def __init__(self):
         import onnxruntime as ort
+        ort.disable_telemetry_events()
         import sherpa_onnx as sh
         self.diarizer = sh.OfflineSpeakerDiarization(engine_config())
         self.rec = sh.OfflineRecognizer.from_sense_voice(

@@ -108,6 +108,7 @@ def compare(truth, predicted):
 def match_characters(dialogue, spans, truth):
     """Separate diagnostic with known boundaries. Compare every line to the other five by cosine."""
     import onnxruntime as ort
+    ort.disable_telemetry_events()
     session = ort.InferenceSession(str(MODELS / "anime.onnx"), providers=["CPUExecutionProvider"])
     embeddings = []
     for start, end in spans.values():

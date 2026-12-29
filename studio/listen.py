@@ -240,7 +240,7 @@ class Recognizer:
 
     def __init__(self):
         import onnxruntime as ort
-        ort.disable_telemetry_events()  # nothing about a watch leaves this computer
+        ort.disable_telemetry_events()
         options = ort.SessionOptions()
         options.intra_op_num_threads = 4
         # Reuse the prepared recognizer. Verify this is still current at openrouter.ai/models or the provider's docs.
@@ -298,8 +298,8 @@ class Ears:
         from engine import engine_config, mono16
         self.mono16 = mono16
         self.lock = threading.Lock()
-        self.diarizer = sh.OfflineSpeakerDiarization(engine_config())
         self.recognizer = Recognizer()
+        self.diarizer = sh.OfflineSpeakerDiarization(engine_config())
         hum = .05 * np.sin(np.arange(6 * RATE) * .02, dtype=np.float32)
         self.segments(hum)
         self.words([(hum[:2 * RATE], 1)] * len(TAKES), "ja")

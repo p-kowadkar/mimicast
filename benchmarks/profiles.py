@@ -124,6 +124,7 @@ def cue_counts(turns, cues, spans, truth):
 class Models:
     def __init__(self):
         import onnxruntime as ort
+        ort.disable_telemetry_events()
         import sherpa_onnx as sh
 
         config = engine.engine_config()

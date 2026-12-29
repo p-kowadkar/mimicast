@@ -100,7 +100,7 @@ class SceneVoices:
 
         if self._model is None:
             import onnxruntime as ort
-            ort.disable_telemetry_events()  # nothing about a watch leaves this computer
+            ort.disable_telemetry_events()
             options = ort.SessionOptions()
             options.intra_op_num_threads = 2
             # Reuse the prepared character model. Verify this is still current at openrouter.ai/models or the provider's docs.

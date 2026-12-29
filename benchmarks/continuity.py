@@ -118,6 +118,7 @@ def run(session, lines, observe, offset):
 
 if __name__ == "__main__":
     import onnxruntime as ort
+    ort.disable_telemetry_events()
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--models", type=Path, default=MODELS)
