@@ -74,7 +74,7 @@ class Watch:
             self.generation = generation
             self.next = start
             self.tail = None
-            self.dialogue = Tape(start)
+            self.dialogue, self.mixed = Tape(start), Tape(start)
             self.lines = {}
             self.origin = start
             self.fresh = True
@@ -104,6 +104,7 @@ class Watch:
                 self.current(generation)
                 self.tail = stems[:, HOP:].copy()
                 self.next = start + HOP
+                self.mixed.write(start, pcm)
                 self.dialogue.write(start, out[0])
                 # Good enough to recognise who is speaking three seconds sooner. Replaced by the next window.
                 self.dialogue.write(start + HOP, self.tail[0])
@@ -146,13 +147,14 @@ class Watch:
             with self.state:
                 self.current(generation)
                 heard, first = self.dialogue.data.copy(), self.dialogue.start
+                mixed = self.mixed.data.copy()
                 if not self.listener:
                     self.listener = Listener(self.ears, self.source)
                 if self.fresh:
                     self.listener.restart(self.origin)
                     self.fresh = False
             spans, rows = [], []
-            found = self.listener.listen(heard, first, over)
+            found = self.listener.listen(heard, first, over, mixed)
             for line, after in zip(found, [*found[1:], None]):
                 if line["language"] == self.target:
                     continue  # already in the viewer's language, in the actor's own voice
@@ -237,7 +239,7 @@ class Watch:
     def close(self):
         with self.state:
             self.closed = True
-            self.dialogue = Tape()
+            self.dialogue, self.mixed = Tape(), Tape()
             self.tail = None
             self.lines = {}
         with self.reading:

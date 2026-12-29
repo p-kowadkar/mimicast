@@ -42,11 +42,12 @@ def say(language, name, text):
     return sound[loud[0]:loud[-1]]
 
 
-def scene(language, gap=.7, first=2.0):
+def scene(language, gap=.7, first=2.0, script=None):
     """dialogue, background, lines. The three voices differ and one of them leaves and returns."""
+    said, meant, cast = script or (SCRIPTS[language], MEANT, VOICES[language])
     parts, at = [], first
-    for who, text in SCRIPTS[language]:
-        clip = say(language, VOICES[language][who], text)
+    for who, text in said:
+        clip = say(language, cast[who], text)
         clip = clip * .11 / np.sqrt(np.mean(clip ** 2))
         parts.append((at, who, text, clip))
         at += len(clip) / RATE + gap
@@ -56,7 +57,7 @@ def scene(language, gap=.7, first=2.0):
     for i, (start, who, text, clip) in enumerate(parts):
         a = round(start * RATE)
         dialogue[a:a + len(clip)] += clip
-        lines.append({"start": round(start, 3), "end": round(start + len(clip) / RATE, 3), "who": who, "text": text, "meant": MEANT[i]})
+        lines.append({"start": round(start, 3), "end": round(start + len(clip) / RATE, 3), "who": who, "text": text, "meant": meant[i]})
     t = np.arange(length) / RATE
     rng = np.random.default_rng(11)
     music = sum(.022 * np.sin(2 * np.pi * f * t) * (.6 + .4 * np.sin(2 * np.pi * t / p)) for f, p in ((196, 3), (246.9, 5), (293.7, 4), (392, 7)))
