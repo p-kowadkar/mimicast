@@ -1,0 +1,33 @@
+Mimicast | Last Train
+Pranav Kowadkar | Sarvam Year-End Hackathon
+
+0:01  Aki  Where did you put the station key?
+0:03  Narrator  Ever rewind a scene because you were reading the subtitles,
+0:06  Narrator  and missed the look on someone’s face?
+0:10  Narrator  With Mimicast,
+0:11  Narrator  you can watch the scene in your own language.
+0:15  Narrator  Here’s a Japanese short with English captions.
+0:18  Narrator  In the browser, I click “Dub this.”
+0:21  Narrator  I chose Sarvam for this dub.
+0:24  Narrator  Its language model reads the captions
+0:26  Narrator  and works out who speaks each line.
+0:29  Narrator  Bulbul gives Aki and Ren different voices.
+0:34  Aki  Where did you put the station key?
+0:37  Ren  I put it inside the red box.
+0:40  Aki  But the box was already empty.
+0:43  Narrator  Play it again.
+0:45  Narrator  All four clips come from the cache.
+0:47  Narrator  No new speech requests.
+0:49  Narrator  Now let’s take away the captions and switch to Hindi.
+0:53  Narrator  In Studio, I share just the video tab with sound.
+0:57  Narrator  On this Mac, Studio separates the voices,
+1:00  Narrator  listens to the Japanese, and translates it.
+1:03  Narrator  I picked a twenty-second buffer to keep the picture in sync.
+1:08  Aki  Where did you put the station key?
+1:12  Ren  I put it inside the red box.
+1:15  Aki  The box was already empty.
+1:18  Narrator  I can even start with the original comic panels,
+1:21  Narrator  assign the speakers, and export a narrated video.
+1:27  Ren  Hurry up. The last train is leaving.
+1:30  Narrator  Try the same scene in all three languages.
+1:33  Narrator  Listen for the key, the box, and the last train.
