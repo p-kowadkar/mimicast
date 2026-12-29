@@ -42,6 +42,7 @@ def executable():
             build = tempfile.TemporaryDirectory(prefix="mimicast-language-")
             try:
                 subprocess.run(["/usr/bin/swiftc", str(Path(__file__).with_name("translate.swift")),
+                                str(Path(__file__).with_name("meaning.swift")),
                                 "-o", str(Path(build.name) / "translate")],
                                capture_output=True, check=True, timeout=60)
             except (OSError, subprocess.SubprocessError):
