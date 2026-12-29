@@ -62,7 +62,8 @@ Hindi included. It can't understand spoken Hindi or other languages yet, so load
 - Mishearing is the main weakness. Captions give better words whenever you can get them. Korean came out
   worst on the test scenes, with about a fifth of its letters wrong. Songs, crowds or two people
   talking at once will be worse than any of them.
-- The language models take about 3 GB of memory while the studio is open.
+- In a local test, the Python process peaked at about 3.5 GB of resident memory while loading the models
+  and about 4 GB during Korean-to-Hindi playback. The browser and translation processes use additional memory.
 
 ## Manga to video
 
@@ -114,5 +115,9 @@ node tests/live.js /tmp/scene tab ja           # or `file`; add `moves` to pause
 node tests/refuse.js /tmp/scene
 node tests/comic_live.js /tmp/comic ja en,hi   # draws pages, makes videos and measures the decoded files
 ```
+
+In the listening report, `heard_exactly` counts lines with matching letters, ignoring spaces, punctuation
+and case. Of those matches, `word_breaks_wrong` counts lines where the groups of letters differ. For
+example, an extra space in a Korean noun can change its translation without changing any letters.
 
 Set `MIMICAST_HELPER` or `MIMICAST_BENCHMARKS` to use those folders from another checkout.

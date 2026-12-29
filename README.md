@@ -1,6 +1,6 @@
 # Mimicast
 
-Dub a video into a language you choose, or turn your own comic panels into a narrated video. **Mimicast 0.6.0** runs locally without an API key or pre-generated clips.
+Dub a video into a language you choose, or turn your own comic panels into a narrated video. **Mimicast 0.7.0** runs locally without an API key or pre-generated clips.
 
 | What you want | Where to start | Tradeoff |
 |---|---|---|
@@ -26,7 +26,9 @@ For subsequent runs, use the last command from the project root. Open the privat
 - **Watch** -- choose a target language and open a file or explicitly share a tab with audio. Stop any extension dub on that tab first. Without captions, Studio can listen for Japanese, Korean, English or Chinese. For spoken Hindi, supply captions. Hindi output works with an installed voice and the required translation packs.
 - **Make a video** -- choose **Manga to video**, import your pages, review the words and assign speakers. Choose camera motion, preview the voices, then save a project or export an MP4. Automatic text recognition needs the Mac developer tools. Export needs ffmpeg and ffprobe.
 
-Read the [Studio guide](studio/README.md) for tab synchronization, editing, and playback limits. Studio keeps the playback buffer and speaker references in memory for the session. It does not send recorded sound to a cloud provider. MP4 export uses temporary files.
+If speech comes in late, try **20 seconds** under **Play this far behind**. Correct a speaker and rewind to hear the new voice. A jump outside the buffer starts the wait again. At the end of a video, the last frame can stay up for two extra seconds so the final words can finish.
+
+The Studio server keeps up to 48 seconds each of the original mono mix and separated dialogue in memory for analysis. Stopping clears both histories. The browser has a separate playback buffer. The local Python process reached about 4 GB of resident memory in a Korean-to-Hindi test, before counting the browser. Studio keeps audio on the device. MP4 export uses temporary files. See the [Studio guide](studio/README.md) for tab synchronization, editing and playback limits.
 
 ## How the extension works
 
@@ -95,9 +97,11 @@ The panel follows the playing video, preferring the largest one when several pla
 1. In the popup, select **Local**, a dub language and a voice, then **Save**. Restart the dub. A language with just one installed voice will use it for every speaker.
 2. Check the source and target in the panel. Local uses matching captions when available. Otherwise it translates short groups as playback approaches. For files and unlabelled transcripts, unreliable detection can fall back to English. Use **Delivery and timing** to pick a source track or specify the language of a file.
 3. Switch back to a previous dub language to reuse the original timeline, speaker assignments and language-specific voices for the same captions. Translations stay in a bounded in-memory cache. Speech and cast data are saved locally.
-4. Choose **Follow captions**, **Plain**, **Soft** or **Energetic**. Automatic delivery uses punctuation and stage directions. The maximum compression setting controls how far playback can speed up a long reading. In the popup, **Compare two Local readings** plays the same words with and without direction. Listen to both before pressing **Reveal**.
+4. Choose **Follow captions**, **Plain**, **Soft** or **Energetic**. Automatic delivery uses punctuation and stage directions. In a shared caption, put a direction such as `[whispering]` inside the turn it belongs to. The voice skips the direction when reading aloud. The maximum compression setting controls how far playback can speed up a long reading. In the popup, **Compare two Local readings** plays the same words with and without direction. Listen to both before pressing **Reveal**.
 
-Translation can miss context or names. For example, an offline Korean-to-Hindi check turned a request about switching off the lights into one about extinguishing a fire. If offline translation is unavailable, use captions matching the target or install the language packs.
+When translating Japanese or Korean into Hindi, Mimicast can check longer lines against an English translation on the Mac. If the meanings disagree, it translates that line through English. Short lines and systems without the extra language resources use direct translation. In a warm test on one Mac, eight Korean lines took 5.8 seconds with the check and 1.9 seconds without it. Allow extra time after starting or seeking.
+
+In one test, the check corrected “put out the fire” to “turn off the lights.” It can still miss names, short replies and transcription errors. One extra space in a Korean word changed “box” to “bed” in Hindi. When you have accurate captions, use them. If offline translation is unavailable, choose captions matching the target or install the language packs.
 
 ## Windows setup (experimental)
 
@@ -201,6 +205,8 @@ With the Studio environment installed, run the complete audio and Studio suites 
 (cd benchmarks && .venv/bin/python -m unittest discover)
 (cd studio && ../benchmarks/.venv/bin/python -m unittest discover -s tests && node --test tests/*.test.js)
 ```
+
+With Chrome for Testing available, run `node studio/tests/mix.js` to check the audio after a pause and at the end of a video. The [Studio checks](studio/README.md#check-it) cover full playback and video export with generated scenes.
 
 The page tests need Node 22 or newer. They use temporary ports and a fake provider. To check real speech with two installed English voices on a Mac, run `python3 benchmarks/local_watch.py`. See the [benchmark setup](benchmarks/README.md) for optional audio analysis.
 
