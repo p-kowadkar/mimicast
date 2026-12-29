@@ -34,6 +34,36 @@ def register(mono):
     return float(np.median(16000 / periods))
 
 
+# A short line says less about its voice. The same person's lines agree by about .74 when both last over a
+# second and a half, and by about .49 when one lasts half a second. Strangers agree by .1 to .2 either way.
+# More grace than this keeps people together a little better and gives many more of them somebody else's voice.
+BRIEF, PLENTY, GRACE = .5, 1.2, .1
+
+
+def grace(seconds):
+    return GRACE * min(1, max(0, (PLENTY - seconds) / (PLENTY - BRIEF)))
+
+
+def heard_before(times, key):
+    """The remembered (start, end) for the same speech, in ms. Listening again after a jump moves the edges a little."""
+    if key in times:
+        return key
+    start, end = key
+    best, most = None, 0
+    for a, b in times:
+        shared = min(b, end) - max(a, start)
+        fit = alike((a, b), key)
+        if fit > most and (shared >= .6 * (end - start) or abs(a - start) <= 150 and shared >= .5 * min(b - a, end - start)):
+            best, most = (a, b), fit
+    return best
+
+
+def alike(one, two):
+    """How much of the time two lines cover together is in both, from 0 to 1."""
+    shared = min(one[1], two[1]) - max(one[0], two[0])
+    return max(0, shared) / (max(one[1], two[1]) - min(one[0], two[0]))
+
+
 class SceneVoices:
     """One instance per watch. Window speaker numbers are never global identities."""
 
@@ -55,6 +85,14 @@ class SceneVoices:
         if len(self.decisions) > 512:
             self.decisions.popitem(last=False)
 
+    def _unteach(self, key):
+        """A line no longer counts towards whoever it was given to."""
+        prior = self.decisions.pop(key, None)
+        if prior in self.groups:
+            self.groups[prior].pop(key, None)
+            if not self.groups[prior]:
+                del self.groups[prior]
+
     def _embedding(self, samples):
         import numpy as np
         import sherpa_onnx as sh
@@ -62,6 +100,7 @@ class SceneVoices:
 
         if self._model is None:
             import onnxruntime as ort
+            ort.disable_telemetry_events()  # nothing about a watch leaves this computer
             options = ort.SessionOptions()
             options.intra_op_num_threads = 2
             # Reuse the prepared character model. Verify this is still current at openrouter.ai/models or the provider's docs.
@@ -85,14 +124,20 @@ class SceneVoices:
                                  np.sqrt(.3) * actor / np.linalg.norm(actor)])
         return vector, register(mono)
 
-    def _match(self, vector, pitch):
+    def pitch(self, who):
+        """How high somebody usually speaks, in Hz, or None."""
+        known = [hz for _, hz, _ in self.groups.get(who, {}).values() if hz]
+        return median(known) if known else None
+
+    def _match(self, vector, pitch, seconds=PLENTY):
         import numpy as np
 
         scores = []
         for name, history in self.groups.items():
-            center = np.mean([v for v, _ in history.values()], axis=0)
-            similarity = float(center @ vector / max(1e-8, np.linalg.norm(center)))
-            pitches = [hz for _, hz in history.values() if hz is not None]
+            center = np.sum([v * min(length, PLENTY) for v, _, length in history.values()], axis=0)
+            longest = max(length for *_, length in history.values())
+            similarity = float(center @ vector / max(1e-8, np.linalg.norm(center))) + grace(min(seconds, longest))
+            pitches = [hz for _, hz, _ in history.values() if hz is not None]
             if pitch and pitches:
                 # A register change can weaken a match, never create one on its own.
                 distance = abs(12 * log2(pitch / median(pitches)))
@@ -142,28 +187,30 @@ class SceneVoices:
             turn.setdefault("mood", "neutral")
             turn["who"] = who
             if turn.get("fixed"):
+                # The same line heard before with slightly different edges. The newest edit is the one that counts.
+                for old in [k for k in self.fixed if k != key and alike(k, key) >= .6]:
+                    del self.fixed[old]
+                for old in [k for k in self.decisions if k != key and alike(k, key) >= .6]:
+                    self._unteach(old)
                 self.fixed[key] = who
                 self.fixed.move_to_end(key)
                 if len(self.fixed) > 512:
                     self.fixed.popitem(last=False)
-            elif not overlap and key in self.fixed:
+            elif not overlap and (known := heard_before(self.fixed, key)):
                 # Re-reading a labelled caption must not silently undo the viewer's edit.
-                turn["who"] = self.fixed[key]
+                turn["who"] = self.fixed[known]
                 continue
             if overlap:
                 continue
             unchanged = key in self.decisions and self.decisions[key] == who
             if who or turn.get("fixed"):
-                prior = self.decisions.get(key)
-                if prior != who and prior in self.groups:
-                    self.groups[prior].pop(key, None)
-                    if not self.groups[prior]:
-                        del self.groups[prior]
+                if self.decisions.get(key) != who:
+                    self._unteach(key)
                 self._remember(key, who)
             if (turn.get("fixed") and who is None) or (unchanged and who):
                 continue
-            if key in self.decisions and who is None:
-                turn["who"] = self.decisions[key]
+            if who is None and (known := heard_before(self.decisions, key)) and (known == key or self.decisions[known]):
+                turn["who"] = self.decisions[known]
                 continue
             if b - a < .35 or turn.get("event") in ("music", "noise", "silence", "applause", "laughter"):
                 continue
@@ -179,13 +226,13 @@ class SceneVoices:
             if vector.ndim != 1 or not isfinite(norm) or norm < 1e-8:
                 continue
             vector = vector / norm
-            chosen = who or self._match(vector, pitch)
+            chosen = who or self._match(vector, pitch, b - a)
             turn["who"] = chosen
             # Never let a guessed assignment teach a named voice. Repeated windows count once.
             if chosen and (who or chosen.startswith("voice-")):
                 if chosen in self.groups or len(self.groups) < 32:
                     history = self.groups.setdefault(chosen, OrderedDict())
-                    history[key] = (vector, pitch)
+                    history[key] = (vector, pitch, b - a)
                     if len(history) > 5:
                         history.popitem(last=False)
             self._remember(key, chosen)

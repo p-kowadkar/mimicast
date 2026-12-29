@@ -34,8 +34,13 @@ the server. It listens on 127.0.0.1:8770 only. Use `--port` to change that.
    Rewind to before its start to hear the correction while the line is still buffered.
 
 With timed captions, a direction such as `[whispering]` or `（小声）` guides the reading without
-being spoken. In a shared caption, put each direction inside its speaker's turn. Installed voices
-vary in how much they can express through changes in speed and volume.
+being spoken. In a shared caption, put each direction inside its speaker's turn. On a Mac a mood changes
+the pitch, speed and volume of the voice. It's still the same installed voice, not an actor.
+
+In English and Hindi each speaker gets an unused installed voice near their own pitch while there are any
+left, and keeps it. If a language
+has fewer than four voices on your Mac, its first voice is offered again at other pitches. Correcting who
+said a line holds when you jump back, even if the line is cut slightly differently the second time.
 
 Turn the extension's dub off in the tab you share, or the studio will hear it as part of the show.
 Pausing here keeps up to two minutes of a shared tab. You can jump back about 30 seconds, and anywhere
@@ -85,7 +90,7 @@ Open **Manga to video** at the top. Use pages you made or have permission to use
    **Save project** keeps your work, pictures included, in one file.
 
 It moves a camera over the drawings. It doesn't animate the characters, remove the lettering in the
-bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. If only one voice is installed for a language, everybody shares it.
+bubbles or add music. The studio can't tell who is speaking from a drawing, so you choose. If only one voice is installed for a language, a Mac offers it at four pitches. On Windows everybody shares it.
 
 The preview and export use the same drawing code. Each shot lasts a whole number of frames for consistent timing. Pictures and voices stay in memory. The video passes through
 a temporary folder while ffmpeg joins it, and that folder is deleted straight after.

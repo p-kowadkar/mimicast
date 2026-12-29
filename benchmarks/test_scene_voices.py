@@ -49,6 +49,49 @@ class SceneTest(unittest.TestCase):
         self.scene.reset()
         self.assertEqual(self.scene.annotate(self.pcm, [cue])[0]["who"], "Caption")
 
+    def test_corrections_hold_when_the_edges_move(self):
+        self.scene.annotate(self.pcm, self.turns)
+        fix = lambda who, a, b: self.scene.annotate(self.pcm, [dict(start=a, end=b, who=who, fixed=True)])
+        ask = lambda a, b: self.scene.annotate(self.pcm, [dict(start=a, end=b)])[0]["who"]
+        fix("Mira", 1, 2)
+        for a, b in ((1.19, 2), (.81, 1.95), (1.1, 1.6), (.9, 2.1)):
+            self.assertEqual(ask(a, b), "Mira")
+        self.assertEqual((ask(0, 1), ask(2, 3)), ("voice-1", "voice-1"))
+        # Changing your mind about the line after a jump replaces the first edit and what it taught.
+        fix("Jo", 1.1, 2.05)
+        for a, b in ((1, 2), (.95, 1.9)):
+            self.assertEqual(ask(a, b), "Jo")
+        self.assertNotIn("Mira", self.scene.groups)
+        fix(None, 1, 2)
+        self.assertIsNone(ask(1.1, 2.05))
+        self.assertNotIn("Jo", self.scene.groups)
+        # A short line inside a long one keeps its own edit.
+        fix("Long", 0, 3)
+        fix("Short", 1.2, 1.8)
+        self.assertEqual((ask(1.25, 1.85), ask(.1, 3)), ("Short", "Long"))
+
+    def test_hearing_a_line_again_counts_once(self):
+        self.scene.annotate(self.pcm, self.turns[:1])
+        again = self.scene.annotate(self.pcm, [dict(start=.1, end=1)])
+        self.assertEqual((again[0]["who"], len(self.calls), len(self.scene.groups["voice-1"])), ("voice-1", 1, 1))
+
+    def test_a_short_line_needs_less_agreement(self):
+        def third(length, likeness):
+            scene = SceneVoices(".")
+            samples = iter([([1, 0], None), ([likeness, (1 - likeness ** 2) ** .5], None)])
+            scene._embedding = lambda _: next(samples)
+            scene.annotate(self.pcm, [dict(start=0, end=2)])
+            return scene.annotate(self.pcm, [dict(start=0, end=length)], start=9)[0]["who"]
+        self.assertEqual(third(.5, .46), "voice-1")
+        self.assertNotEqual(third(2, .46), "voice-1")
+        self.assertEqual(third(.5, .3), "voice-2")
+
+    def test_usual_pitch_of_a_speaker(self):
+        samples = iter([([1, 0], 200), ([1, 0], None), ([1, 0], 210)])
+        self.scene._embedding, self.scene.feature = lambda _: next(samples), None
+        self.scene.annotate(self.pcm, self.turns)
+        self.assertEqual((self.scene.pitch("voice-1"), self.scene.pitch("nobody")), (205, None))
+
     def test_repeated_intervals_do_not_mix_speakers_on_overlapping_cues(self):
         cue = self.turns[0]
         self.scene.annotate(self.pcm, [dict(cue, who="Jo", fixed=True)])

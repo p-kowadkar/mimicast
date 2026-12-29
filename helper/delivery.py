@@ -6,12 +6,15 @@ import re
 import sys
 import wave
 from collections import OrderedDict
+from functools import lru_cache
 from statistics import median
 
-# Words per minute and linear gain. Only these trusted values reach the renderer.
-PRESETS = {"happy": (188, 1.07), "excited": (205, 1.16), "shouting": (194, 1.45),
-           "angry": (190, 1.23), "sad": (145, .83), "scared": (202, .92),
-           "whisper": (151, .56), "sarcastic": (148, 1.02), "hesitant": (154, .9)}
+# Words per minute, linear gain and steps of pitch. Only these trusted values reach the renderer.
+PRESETS = {"happy": (188, 1.07, 3), "excited": (205, 1.16, 5), "shouting": (194, 1.6, 4),
+           "angry": (190, 1.3, 2), "sad": (145, .83, -2), "scared": (202, .92, 6),
+           "whisper": (151, .5, -1), "sarcastic": (148, 1.02, -1), "hesitant": (154, .9, 0)}
+LOUDEST = 32000
+BENDS = 20000  # samples below this keep their shape, and the rest are squeezed under the limit
 CUES = {
     "whisper": r"whisper(?:s|ing|ed)?|quietly|under (?:his|her|their) breath|小声|囁く|ささやき|속삭임|소곤소곤|फुसफुसाकर",
     "sarcastic": r"sarcastic(?:ally)?|mock(?:ing|ingly|s)|scoffs|dryly|皮肉|비꼬며|व्यंग्य",
@@ -116,6 +119,14 @@ class SceneLevels:
         return turns
 
 
+@lru_cache(maxsize=16)
+def curve(factor):
+    """What each sample size becomes. Installed voices already peak near the limit, so a plain gain can't raise them."""
+    room = LOUDEST - BENDS
+    return array.array("h", (round(y if (y := x * factor) <= BENDS else BENDS + room * math.tanh((y - BENDS) / room))
+                             for x in range(32769)))
+
+
 def amplify(audio, factor):
     if factor == 1:
         return audio
@@ -124,9 +135,11 @@ def amplify(audio, factor):
         values = array.array("h", source.readframes(source.getnframes()))
     if sys.byteorder != "little":
         values.byteswap()
-    peak = max(map(abs, values))
-    scale = min(factor, 32000 / max(1, peak))
-    out = array.array("h", (round(x * scale) for x in values))
+    if max(map(abs, values)) * factor <= LOUDEST:
+        out = array.array("h", (round(x * factor) for x in values))
+    else:
+        louder = curve(factor)
+        out = array.array("h", (louder[x] if x >= 0 else -louder[-x] for x in values))
     if sys.byteorder != "little":
         out.byteswap()
     dest = io.BytesIO()
