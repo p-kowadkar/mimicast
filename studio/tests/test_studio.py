@@ -172,6 +172,56 @@ class WatchTest(unittest.TestCase):
             with self.assertRaises(Stale):
                 watch.clip(generation, "1")
 
+    def test_translation_replay_only_reuses_matching_words_and_languages(self):
+        calls = []
+
+        def translate(texts, source, target):
+            calls.append((source, target, texts))
+            return [source + ">" + target + " " + t for t in texts]
+
+        watch = make(source="ja", target="hi", translator=translate)
+        watch.captions(0, [cue("a", 0, 2, "Oh"), cue("b", 2, 4, "Hi")])
+        watch.begin(1, 0)
+        rows = watch.captions(1, [cue("c", 0, 1, "Hi", name="Mina"), cue("a", 2, 3, "Oh!"),
+                                  cue("d", 3, 4, "Hi", name="Ren")])
+        self.assertEqual([r["text"] for r in rows], ["ja>hi Hi", "ja>hi Oh!", "ja>hi Hi"])
+        self.assertEqual([rows[i]["who"] for i in (0, 2)], ["Mina", "Ren"])
+        watch.captions(1, [cue("e", 4, 5, "Hi")], source="ko")
+        self.assertEqual(calls, [("ja", "hi", ["Oh", "Hi"]), ("ja", "hi", ["Oh!"]), ("ko", "hi", ["Hi"])])
+        watch.close()
+        self.assertFalse(watch.translations)
+        make(source="ja", target="hi", translator=translate).captions(0, [cue("a", 0, 1, "Hi")])
+        self.assertEqual(calls[-1], ("ja", "hi", ["Hi"]))
+
+    def test_translation_from_before_a_jump_cannot_fill_the_cache(self):
+        def late(texts, *_):
+            watch.begin(1, 0)
+            return ["old"]
+
+        watch = make(source="ko", translator=late)
+        with self.assertRaises(Stale):
+            watch.captions(0, [cue("a", 0, 1)])
+        self.assertFalse(watch.lines)
+        self.assertFalse(watch.translations)
+
+    def test_translation_cache_is_bounded_and_refreshes_hits(self):
+        from watch import TRANSLATION_LIMIT
+        watch = make(source="ja")
+        for i in range(TRANSLATION_LIMIT):
+            watch.captions(0, [cue(str(i), 0, 1, str(i))])
+        watch.captions(0, [cue("hit", 0, 1, "0"), cue("new", 1, 2, "new")])
+        self.assertEqual(len(watch.translations), TRANSLATION_LIMIT)
+        self.assertIn(("ja", "en", "0"), watch.translations)
+        self.assertNotIn(("ja", "en", "1"), watch.translations)
+
+    def test_incomplete_batch_never_saves_a_partial_answer(self):
+        for invalid in (None, ["one"], ["one", "   "], ["one", None]):
+            with self.subTest(invalid=invalid):
+                watch = make(source="ko", translator=lambda *_: invalid)
+                with self.assertRaises(Problem):
+                    watch.captions(0, [cue("1", 0, 2, "a"), cue("2", 2, 3, "b")])
+                self.assertFalse(watch.translations or watch.lines)
+
     def test_a_missing_translation_never_goes_elsewhere(self):
         from languages import TranslationError
         def broken(*_):
