@@ -1,7 +1,8 @@
 """Original dialogue for scoring recognition and translation, apart from the scenes the studio was built on.
 
 Change code while looking at `tune` and `held`. `held` was set aside at first, then used to choose how the
-language is followed. `fresh` was written after that and only checks the finished change.
+language is followed. `fresh` was written after that and checked the finished change, and has been used to
+choose since. `last` was written before the readings were combined and only checks the finished change.
 Each line is (who, what is said, what it means).
 """
 SCENES = {
@@ -92,6 +93,38 @@ SCENES = {
              (1, "本当に。", "Really?"),
              (0, "約束する。", "I promise.")],
         ],
+        "last": [
+            [(0, "おはよう。", "Good morning."),
+             (1, "遅い。もう十時だよ。", "You're late. It's already ten."),
+             (0, "嘘でしょ。", "You're kidding."),
+             (1, "本当。店長が怒ってる。", "It's true. The manager is angry."),
+             (2, "おい、鍵は。", "Hey, where's the key?"),
+             (0, "あ、忘れた。", "Ah, I forgot it."),
+             (2, "またか。", "Again?"),
+             (0, "取ってきます。", "I'll go get it."),
+             (2, "いい。窓から入る。", "Never mind. We'll go in through the window."),
+             (1, "やめてください。", "Please don't.")],
+            [(0, "ねえ、あの船見える。", "Hey, can you see that ship?"),
+             (1, "どれ。", "Which one?"),
+             (0, "白い旗の船。", "The ship with the white flag."),
+             (1, "ああ、あれか。", "Oh, that one."),
+             (2, "近づくな。海賊だ。", "Don't go near it. They're pirates."),
+             (0, "違うよ。医者の船だよ。", "No they're not. It's a doctor's ship."),
+             (2, "誰に聞いた。", "Who told you?"),
+             (0, "おじいちゃん。", "Grandpa."),
+             (1, "じゃあ、手を振ろう。", "Then let's wave."),
+             (2, "知らないぞ。", "Don't blame me.")],
+            [(0, "もしもし、聞こえる。", "Hello, can you hear me?"),
+             (1, "うん。今どこ。", "Yeah. Where are you now?"),
+             (0, "病院の屋上。", "On the hospital roof."),
+             (1, "危ないよ。降りて。", "That's dangerous. Come down."),
+             (0, "平気。星がきれい。", "I'm fine. The stars are pretty."),
+             (2, "代わって。", "Let me talk."),
+             (2, "薬は飲んだ。", "Did you take your medicine?"),
+             (0, "まだ。", "Not yet."),
+             (2, "すぐ部屋に戻りなさい。", "Go back to your room right now."),
+             (0, "はい、わかりました。", "Yes, I understand.")],
+        ],
     },
     "ko": {
         "tune": [
@@ -180,14 +213,52 @@ SCENES = {
              (1, "진짜?", "Really?"),
              (0, "약속할게.", "I promise.")],
         ],
+        "last": [
+            [(0, "비가 많이 오네.", "It's raining a lot."),
+             (1, "우산 가져왔어?", "Did you bring an umbrella?"),
+             (0, "아니, 가방에 없어.", "No, it's not in my bag."),
+             (2, "제 우산을 같이 써요.", "Let's share my umbrella."),
+             (0, "고맙지만 괜찮아요.", "Thank you, but I'm fine."),
+             (1, "감기 걸리면 어떡해.", "What if you catch a cold?"),
+             (2, "버스가 금방 올 거예요.", "The bus will come soon."),
+             (0, "저기 온다.", "There it comes."),
+             (1, "아니야. 저건 학교 버스야.", "No. That's a school bus."),
+             (2, "그럼 걸어갑시다.", "Then let's walk.")],
+            [(0, "사장님, 의자가 부서졌어요.", "Boss, the chair is broken."),
+             (1, "누가 그랬어?", "Who did it?"),
+             (0, "저는 못 봤어요.", "I didn't see."),
+             (2, "제가 앉다가 넘어졌어요.", "I fell while sitting down."),
+             (1, "다친 데는 없어?", "Are you hurt anywhere?"),
+             (2, "네, 다리만 조금 아파요.", "No, just my leg hurts a little."),
+             (1, "의자는 버리고 병원부터 가.", "Throw out the chair and go to the hospital first."),
+             (2, "그냥 집에 갈래요.", "I just want to go home."),
+             (0, "제가 데려다줄게요.", "I'll take you there."),
+             (1, "그래, 조심해서 가.", "Okay, take care on your way.")],
+            [(0, "왕자님, 문이 잠겼습니다.", "Prince, the door is locked."),
+             (1, "열쇠는 어디 있느냐?", "Where is the key?"),
+             (0, "바다에 던졌습니다.", "I threw it into the sea."),
+             (1, "뭐라고?", "What did you say?"),
+             (2, "거짓말이에요. 주머니에 있어요.", "That's a lie. It's in his pocket."),
+             (0, "조용히 해라.", "Be quiet."),
+             (1, "나를 속였구나.", "So you deceived me."),
+             (0, "용서해 주십시오.", "Please forgive me."),
+             (2, "기회를 한 번만 주세요.", "Please give him just one chance."),
+             (1, "좋다. 문을 열어라.", "Fine. Open the door.")],
+        ],
     },
 }
 CASTS = {"ja": [("kyoko", "reed", "grandma"), ("sandy", "rocko", "kyoko"), ("shelley", "grandpa", "flo")],
          "ko": [("yuna", "reed", "grandma"), ("sandy", "rocko", "yuna"), ("shelley", "grandpa", "flo")]}
 
 
+LAST = [("rocko", "shelley", "eddy"), ("flo", "eddy", "grandpa"), ("own", "sandy", "reed")]
+
+
 def script(language, part, number):
     """[(who, text)], [meaning], voices"""
     lines = SCENES[language][part][number]
+    if part == "last":
+        cast = tuple({"ja": "kyoko", "ko": "yuna"}[language] if v == "own" else v for v in LAST[number])
+        return [(who, text) for who, text, _ in lines], [meant for *_, meant in lines], cast
     cast = CASTS[language][-1 - number if part == "fresh" else number]
     return [(who, text) for who, text, _ in lines], [meant for *_, meant in lines], cast[1:] + cast[:1] if part == "fresh" else cast

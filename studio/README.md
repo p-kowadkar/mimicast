@@ -54,16 +54,18 @@ Hindi included. It can't understand spoken Hindi or other languages yet, so load
 
 - It works out the language from each line and the ones before it, and follows a change. Pick the language
   yourself if you know it. The first lines of a noisy scene can still be mistaken for another one.
-- It reads each line five times, cut a little differently and with some of the background left in, and
-  keeps the reading most like the others.
+- It reads each line five times, cut a little differently, a little slower or faster, and with some of the
+  background left in. Every likely reading is scored against all five, and the best supported one is kept.
+- Korean needs its spaces to be understood, and the recognizer puts many inside words. General rules about
+  endings, particles and lone syllables take those out. A few still get through.
 - Lines already in your language keep the actor's own voice.
 - Each stretch of sound is turned into lines once, however often the overlapping windows contain it. A
   turn waits until its speaker pauses. After six seconds it's split at a sentence or a breath instead.
 - Mishearing is the main weakness. Captions give better words whenever you can get them. Korean came out
-  worst on the test scenes, with about a fifth of its letters wrong. Songs, crowds or two people
+  worst on the test scenes, with about a fifth of its letters wrong. Japanese had about a seventh wrong. Songs, crowds or two people
   talking at once will be worse than any of them.
-- In a local test, the Python process peaked at about 3.5 GB of resident memory while loading the models
-  and about 4 GB during Korean-to-Hindi playback. The browser and translation processes use additional memory.
+- In a local test, the Python process peaked at just under 2 GB of resident memory over seven scenes. The
+  browser and translation processes use additional memory.
 
 ## Manga to video
 
@@ -109,7 +111,7 @@ node tests/mix.js                             # render and check the mix in Chro
 export STUDIO_PYTHON=../benchmarks/.venv/bin/python
 $STUDIO_PYTHON measure.py                      # dialogue left in the background, and processing time
 $STUDIO_PYTHON measure_listening.py            # words, speakers, repeats and spare time without captions
-$STUDIO_PYTHON measure_listening.py ko-fresh-0 --noise 2.5   # a scene from tests/controls.py under louder music
+$STUDIO_PYTHON measure_listening.py ko-last-0 --noise 2.5   # a scene from tests/controls.py under louder music
 $STUDIO_PYTHON tests/fixture.py /tmp/scene ja  # a scene with a flash and a beep every five seconds
 node tests/live.js /tmp/scene tab ja           # or `file`; add `moves` to pause and jump, `none` to skip captions
 node tests/refuse.js /tmp/scene

@@ -22,16 +22,34 @@ SOUNDS = {"music", "bgm", "applause", "laughter", "cry", "cough", "sneeze", "bre
 WIDE = r"[぀-ヿ㐀-鿿、。！？]"
 STOPS = re.compile(r"[.!?。！？]$")
 SCRIPT = {"ja": "[ぁ-ヿ㐀-鿿]", "ko": "[가-힣]", "en": "[A-Za-z]", "zh": "[㐀-鿿]"}
-# Korean endings that never start a word. The recognizer writes most single syllables with a space in front.
+# The recognizer writes most single Korean syllables with a space in front, so its spaces only count where
+# the grammar allows a new word. Endings, particles and forms of "to be" belong to the word before.
 END = r"(?=[\s.,?!。？]|$)"
-ENDINGS = re.compile(rf"[었았였겠]|[어여아](요|서|도|야)?{END}|어요|요{END}|[를을은는에]{END}|에서{END}")
+ENDINGS = re.compile(rf"[었았였겠]|[어여아](요|서|도|야)?{END}|어요|[를을은는에]{END}|(에서|에게|한테|께)(서|도|는)?{END}"
+                     rf"|(요|네요|세요|나요|예요|이에요|에요|이야|이네요?|이죠|입니다|습니다|거든요?|잖아요?|는데요?|인데요?|니까요?)"
+                     rf"{END}|(까지|부터|처럼|조차|마저|밖에|만은|만이|만을|만요|으로|이나|이랑|지만|면서|게요|래요|군요|구나){END}")
+# Part of the word before only when that word allows it: 지다 after 아 or 어, a guess with 지도, and 하다 after a noun.
+FADED, MAYBE = re.compile(r"[졌져]"), re.compile("지도 [모몰]")
+DOES = re.compile(r"(해|했|합|하는|하지|하네|하고|하세|할[게까래])")
+THINGS = re.compile("[것거게건걸수때적줄데지]")  # "the one that", after any verb
+NOT_NOUN = re.compile("([이히게를을은는도만에서로지고면요야가데시리저]|지금|오늘|내일|어제|혼자|계속|잘못|매일|모두|전부|항상|자주|너무|조금|"
+                      "그냥|아직|이제|벌써|뭐라|어떻|그렇|이렇|아무|무엇|함께|절대)$")
+LEFTOVER = re.compile(rf"[라-맇][가를는은도에와의]?{END}")  # native words don't start with this letter
+CALLS = set("아어")  # a word of their own only at the start
+# Syllables that are often a whole word. Any other one left alone is the start of the next word.
+ALONE = set("둘셋넷이그저나너내네제난넌전날널걔얘쟤누뭐뭘왜응예아어오야자음와참안못더좀잘다또꼭곧늘막딱꽤푹쭉덜훨한두세몇첫새온각매총맨옛별일삼사육칠"
+            "팔구십백천만것거게건걸때데줄수적번개명분씨년월시초살층원권장대잔병벌쌍척뿐채듯지중후말쪽곳점간가봐해줘써타서켜꺼돼둬춰쳐놔떼빼깨뛰"
+            "갈올본볼할된될쓴쓸산탄탈든들선설큰클긴길먼물불집밥차책눈손발배꿈돈몸맘옷문방밤낮빛달비강돌땅꽃풀소닭쥐뱀곰술빵떡국죽약칼활끈벽뒤앞옆"
+            "위밑밖속겉끝곁힘피뼈털코귀입목턱등땀숨형남딸님왕신법죄글곡춤답면공컵금은철봄잠빚값짐짝편팀반역섬절탑껌펜")
 # How often the recognizer gives a line each name. It takes nearly a third of Korean for Japanese, never the reverse.
 CALLED = {code: {name: .94 if name == code else .02 for name in LANGUAGES} for code in LANGUAGES}
 CALLED["ko"] = {"ko": .5, "ja": .3, "zh": .15, "en": .05}
-# How much of the background to leave in, and how much room to give both ends. No single way of cutting a
-# line suits every voice, and separation damages some sounds that the full mix still has.
 CLEAR = .8  # takes less alike than this may be in another language
-TAKES = ((0, .08), (0, .15), (0, .3), (.5, .15), (1, .3))
+# How much of the background to leave in, how much room to give both ends, and how fast to play it. No single
+# way of cutting a line suits every voice, and separation damages some sounds that the full mix still has.
+TAKES = ((0, .1, 1), (.5, .18, 1), (0, .18, .88), (0, .18, 1.06), (.5, .18, .94))
+WIDTH = 8  # readings to consider from each take
+FRAME = .06  # seconds between the recognizer's guesses
 
 
 def tidy(text):
@@ -70,7 +88,99 @@ def agreed(texts):
 
 def spaced(tokens):
     """Korean needs its spaces to be understood, except the ones inside words."""
-    return [t[1:] if t[:1] == " " and ENDINGS.match("".join(tokens[i:])[1:]) else t for i, t in enumerate(tokens)]
+    kept, word = [], ""  # what has been written since the last space
+    for i, token in enumerate(tokens):
+        if token[:1] == " " and word:
+            rest = "".join(tokens[i:])[1:]
+            first = not re.search("[가-힣].*[ .,?!]", "".join(kept))
+            lonely = re.fullmatch("[가-힣]", word) and (
+                word not in ALONE and not THINGS.match(rest) or word in CALLS and not first)
+            if (lonely and re.match("[가-힣]", rest)
+                    or ENDINGS.match(rest) and not (rest[0] in "어여아" and re.search("[를을은는에]$", word))
+                    or FADED.match(rest) and re.search("[아어여]$", word) or MAYBE.match(rest) or LEFTOVER.match(rest)
+                    or DOES.match(rest) and re.search("[가-힣]{2}$", word) and not NOT_NOUN.search(word)):
+                token = token[1:]
+        kept.append(token)
+        word = (word + token).rpartition(" ")[2]
+    return kept
+
+
+def once(tokens, times):
+    """The same sound can come out twice in a row, as two spellings with nothing between them."""
+    kept = []
+    for token, time in zip(tokens, times):
+        text = token.strip()
+        if kept and time - kept[-1][1] < 1.5 * FRAME and re.match("[가-힣]", text):
+            before = kept[-1][0].strip()
+            if before.endswith(text):
+                kept[-1] = (kept[-1][0], time)
+                continue
+            if before and text.startswith(before):
+                token = " " * kept.pop()[0].startswith(" ") + text
+        kept.append((token, time))
+    return [t for t, _ in kept], [at for _, at in kept]
+
+
+def readings(scores, width=WIDTH, few=6):
+    """The likeliest token sequences in one take, given log scores as (frames, tokens). Token 0 is a pause."""
+    beams = {(): (0., -np.inf)}  # sequence -> how likely, ending in a pause or in its last token
+    ranked = np.argpartition(-scores, few, axis=1)[:, :few]
+    for row, best in zip(scores, ranked):
+        steps = [(int(k), float(row[k])) for k in {0, *best.tolist()} if k == 0 or row[k] > row[best].max() - 8]
+        found = {}
+        for said, (paused, voiced) in beams.items():
+            either = np.logaddexp(paused, voiced)
+            for k, score in steps:
+                repeat = said and said[-1] == k
+                for longer, at, odds in ((said, 0, either),) if not k else (
+                        ((said, 1, voiced), (said + (k,), 1, paused)) if repeat else ((said + (k,), 1, either),)):
+                    now = found.setdefault(longer, [-np.inf, -np.inf])
+                    now[at] = np.logaddexp(now[at], odds + score)
+        beams = dict(sorted(found.items(), key=lambda b: -np.logaddexp(*b[1]))[:width])
+    return list(beams)
+
+
+def lattice(said):
+    """The tokens with an optional pause around each, and which pauses can't be skipped."""
+    states = np.zeros(2 * len(said) + 1, int)
+    states[1::2] = said
+    skip = np.zeros(len(states), bool)
+    skip[3::2] = states[3::2] != states[1:-2:2]
+    return states, skip
+
+
+def likelihood(scores, said):
+    """How likely one take makes a sequence, however its tokens are timed."""
+    states, skip = lattice(said)
+    odds = np.full(len(states), -np.inf)
+    odds[:2] = scores[0, states[:2]]
+    for row in scores[1:]:
+        ahead = np.logaddexp(odds, np.concatenate([[-np.inf], odds[:-1]]))
+        ahead[2:] = np.where(skip[2:], np.logaddexp(ahead[2:], odds[:-2]), ahead[2:])
+        odds = ahead + row[states]
+    return float(np.logaddexp.reduce(odds[-2:]))
+
+
+def timed(scores, said):
+    """The frame where each token starts."""
+    states, skip = lattice(said)
+    odds = np.full(len(states), -np.inf)
+    odds[:2] = scores[0, states[:2]]
+    back = []
+    for row in scores[1:]:
+        ways = np.stack([odds, np.concatenate([[-np.inf], odds[:-1]]),
+                         np.where(skip, np.concatenate([[-np.inf] * 2, odds])[:len(odds)], -np.inf)])
+        back.append(ways.argmax(axis=0))
+        odds = ways.max(axis=0) + row[states]
+    at = len(states) - 1 - (len(states) > 1 and odds[-2] > odds[-1])
+    path = [at]
+    for step in reversed(back):
+        at -= step[at]
+        path.append(at)
+    first = {}
+    for frame, at in enumerate(reversed(path)):
+        first.setdefault(at, frame)
+    return [first.get(2 * i + 1, 0) for i in range(len(said))]
 
 
 def join(segments, pause=PAUSE):
@@ -125,44 +235,118 @@ def cut(tokens, times, start, end, most=LONG):
     return pieces
 
 
+class Recognizer:
+    """The prepared SenseVoice model, with its scores as well as its words. One copy reads every language."""
+
+    def __init__(self):
+        import onnxruntime as ort
+        ort.disable_telemetry_events()  # nothing about a watch leaves this computer
+        options = ort.SessionOptions()
+        options.intra_op_num_threads = 4
+        # Reuse the prepared recognizer. Verify this is still current at openrouter.ai/models or the provider's docs.
+        self.model = ort.InferenceSession(str(shared.MODELS / "sense.onnx"), options, providers=["CPUExecutionProvider"])
+        about = self.model.get_modelmeta().custom_metadata_map
+        self.codes = {code: int(about[f"lang_{code or 'auto'}"]) for code in ("", *LANGUAGES)}
+        self.styled = int(about["with_itn"])  # punctuation and digits
+        self.shift, self.scale = (np.array(about[k].split(","), np.float32) for k in ("neg_mean", "inv_stddev"))
+        with open(shared.MODELS / "tokens.txt", encoding="utf-8") as file:
+            self.tokens = [line.rpartition(" ")[0].replace("▁", " ") for line in file.read().split("\n") if line]
+        # Letters another language would use. They're only ruled out once the language is known.
+        self.foreign = {code: np.array([i for i, t in enumerate(self.tokens) if re.search(other, t)])
+                        for code, other in {"ja": "[가-힣]", "ko": "[ぁ-ヿ㐀-鿿]", "en": "[가-힣ぁ-ヿ㐀-鿿]", "zh": "[가-힣ぁ-ヿ]"}.items()}
+        edges = np.linspace(*(1127 * np.log(1 + hz / 700) for hz in (20, 7600)), 82)
+        bins = 1127 * np.log(1 + np.arange(256) * 16000 / 512 / 700)
+        low, middle, high = edges[:-2, None], edges[1:-1, None], edges[2:, None]
+        self.bank = np.clip(np.minimum((bins - low) / (middle - low), (high - bins) / (high - middle)), 0, None)
+        self.taper = np.hamming(400)
+
+    def features(self, mono):
+        """80 mel bands every 10 ms, stacked seven deep every 60 ms, as the model was trained."""
+        count = (len(mono) + 80) // 160
+        at = np.arange(count)[:, None] * 160 - 120 + np.arange(400)
+        at = np.where(at < 0, -at - 1, at)
+        at = np.where(at >= len(mono), 2 * len(mono) - 1 - at, at)
+        frames = mono[at].astype(np.float64) * 32768
+        frames -= frames.mean(axis=1, keepdims=True)
+        frames = np.concatenate([frames[:, :1] * .03, frames[:, 1:] - .97 * frames[:, :-1]], axis=1) * self.taper
+        power = np.abs(np.fft.rfft(frames, 512)[:, :256]) ** 2
+        mel = np.log(np.maximum(power @ self.bank.T, 1.2e-7)).astype(np.float32)
+        mel = np.concatenate([np.repeat(mel[:1], 3, axis=0), mel])
+        stacks = np.arange((count + 5) // 6)[:, None] * 6 + np.arange(7)
+        return (mel[np.minimum(stacks, len(mel) - 1)].reshape(len(stacks), -1) + self.shift) * self.scale
+
+    def scores(self, sounds, languages):
+        """Log scores for each sound: four frames about the whole line, then one for every 60 ms."""
+        features = [self.features(s) for s in sounds]
+        batch = np.zeros((len(features), max(map(len, features)), len(self.shift)), np.float32)
+        for row, f in zip(batch, features):
+            row[:len(f)] = f
+        whole = lambda values: np.array(values, np.int32)
+        [out] = self.model.run(None, {"x": batch, "x_length": whole([len(f) for f in features]),
+                                      "language": whole([self.codes[c] for c in languages]),
+                                      "text_norm": whole([self.styled] * len(features))})
+        out -= out.max(axis=2, keepdims=True)
+        out -= np.log(np.exp(out).sum(axis=2, keepdims=True))
+        return [row[:4 + len(f)] for row, f in zip(out, features)]
+
+
 class Ears:
     """The prepared local models. Shared by every watch, one question at a time."""
 
     def __init__(self):
         import sherpa_onnx as sh
         from engine import engine_config, mono16
-        self.sh, self.mono16 = sh, mono16
+        self.mono16 = mono16
         self.lock = threading.Lock()
         self.diarizer = sh.OfflineSpeakerDiarization(engine_config())
-        # All of them, and each used once, because either takes long enough to make a line late.
-        self.loaded = {code: self.load(code) for code in ("auto", *LANGUAGES)}
+        self.recognizer = Recognizer()
         hum = .05 * np.sin(np.arange(6 * RATE) * .02, dtype=np.float32)
         self.segments(hum)
-        for code in ("", *LANGUAGES):
-            self.words(hum[:2 * RATE], code)
-
-    def load(self, language):
-        # Reuse the prepared recognizer. Verify this is still current at openrouter.ai/models or the provider's docs.
-        return self.sh.OfflineRecognizer.from_sense_voice(
-            str(shared.MODELS / "sense.onnx"), str(shared.MODELS / "tokens.txt"),
-            num_threads=3, use_itn=True, language=language)
+        self.words([(hum[:2 * RATE], 1)] * len(TAKES), "ja")
 
     def segments(self, pcm):
         with self.lock:
             found = self.diarizer.process(self.mono16(pcm)).sort_by_start_time()
             return [(s.start, s.end, s.speaker) for s in found]
 
-    def words(self, pcm, language=""):
+    def words(self, takes, *languages):
+        """Every (sound, speed), read in each language. {language: [reading]}"""
+        from scipy.signal import resample_poly
         with self.lock:
-            recognizer = self.loaded[language or "auto"]
-            stream = recognizer.create_stream()
-            stream.accept_waveform(16000, self.mono16(pcm))
-            recognizer.decode_stream(stream)
-            result = stream.result
-        name = lambda tag: tag.strip("<|>").lower()
-        return {"tokens": list(result.tokens), "times": list(result.timestamps),
-                "language": written(result.text, language or name(result.lang)),
-                "emotion": name(result.emotion), "event": name(result.event)}
+            sounds = [resample_poly(self.mono16(pcm), 100, round(100 * speed)) if speed != 1 else self.mono16(pcm)
+                      for pcm, speed in takes]
+            scores = self.recognizer.scores(sounds * len(languages), [c for c in languages for _ in sounds])
+        found = {}
+        for i, row in enumerate(scores):
+            best = row[4:].argmax(axis=1)
+            text = "".join(self.recognizer.tokens[k] for k, last in zip(best, [0, *best]) if k and k != last)
+            language = languages[i // len(sounds)]
+            named = self.recognizer.tokens[row[0].argmax()].strip("<|>").lower()
+            found.setdefault(language, []).append({"text": text, "scores": row, "language": written(text, language or named)})
+        return found
+
+    def settle(self, results, language):
+        """One reading from all the takes: of everything any of them suggests, the closest to what they all support."""
+        tokens = self.recognizer.tokens
+        name = lambda frame: tokens[sum(np.exp(r["scores"][frame]) for r in results).argmax()].strip("<|>").lower()
+        takes = [r["scores"][4:] for r in results]
+        for take in takes:
+            take[:, self.recognizer.foreign[language]] = -99
+        said = list(dict.fromkeys(s for take in takes for s in readings(take)))
+        odds = np.mean([[likelihood(take, s) for s in said] for take in takes], axis=0)
+        odds -= odds.max()
+        texts = [letters("".join(tokens[k] for k in s)) for s in said]
+        weights = {}
+        for text, p in zip(texts, np.exp(odds / 2)):
+            weights[text] = weights.get(text, 0) + p
+        likely = [(t, w) for t, w in weights.items() if w > .01 * max(weights.values())]
+        apart = {t: sum(w * distance(t, other) for other, w in likely) for t in weights}
+        text = min(apart, key=apart.get)
+        best = max((i for i, t in enumerate(texts) if t == text), key=lambda i: odds[i])
+        times = [frame * FRAME for frame in timed(takes[0], said[best])]
+        words, times = once([tokens[k] for k in said[best]], times)
+        return {"tokens": spaced(words) if language == "ko" else words, "times": times, "language": language,
+                "emotion": name(1), "event": name(2)}
 
 
 class Listener:
@@ -184,10 +368,6 @@ class Listener:
         """The language being spoken, or nothing before the first line."""
         return self.told or self.settled
 
-    def read(self, takes, language):
-        """Every take, read in one language."""
-        return [{**self.ears.words(pcm, language), "began": began} for pcm, began in takes]
-
     def weigh(self, guesses, said):
         """How well each language fits one line.
 
@@ -195,7 +375,7 @@ class Listener:
         """
         fit = {}
         for code, results in said.items():
-            texts = [letters("".join(r["tokens"])) for r in results]
+            texts = [letters(r["text"]) for r in results]
             own = sum(len(re.findall(SCRIPT[code], t)) / max(1, len(t)) for t in texts) / len(texts)
             fit[code] = (agreed(texts)[1] * own) ** 2
         total = sum(fit.values()) or 1
@@ -212,23 +392,21 @@ class Listener:
     def words(self, takes, seconds):
         """One line from several takes, in the language it's most likely in."""
         code = self.language()
-        results = self.read(takes, code) if code else []
+        said = self.ears.words(takes, code) if code else {}
         if not self.told:
-            guess = self.ears.words(takes[0][0])["language"]
-            if code and guess == code and agreed(["".join(r["tokens"]) for r in results])[1] >= CLEAR:
+            [first] = self.ears.words(takes[:1], "")[""]
+            if code and first["language"] == code and agreed([r["text"] for r in said[code]])[1] >= CLEAR:
                 self.follow({c: 1 if c == code else .02 for c in LANGUAGES}, seconds)
             else:
                 few, rest = takes[::2], takes[1::2]  # enough to tell languages apart
-                said = {c: results[::2] if c == code else self.read(few, c) for c in LANGUAGES}
-                self.follow(self.weigh([guess, *(self.ears.words(pcm)["language"] for pcm, _ in few[1:])], said), seconds)
+                tried = {code: said[code][::2]} if code else {}
+                tried.update(self.ears.words(few, *(c for c in LANGUAGES if c != code)))
+                more = self.ears.words(few[1:], "")[""] if len(few) > 1 else []
+                self.follow(self.weigh([r["language"] for r in (first, *more)], tried), seconds)
                 if self.settled != code:
                     code = self.settled
-                    results = said[code] + self.read(rest, code)
-        fitting = [r for r in results if r["language"] == code] or results
-        result = fitting[agreed(["".join(r["tokens"]) for r in fitting])[0]]
-        if result["language"] == "ko":
-            result["tokens"] = spaced(result["tokens"])
-        return result
+                    said[code] = tried[code] + (self.ears.words(rest, code)[code] if rest else [])
+        return self.ears.settle(said[code], code)
 
     def listen(self, sound, start, over=False, mixed=None):
         """New lines in `sound`, which begins at sample `start`. Returns [{start, end, text, ...}] in samples.
@@ -255,20 +433,21 @@ class Listener:
                 break
             # A little room on both sides keeps the first and last sounds.
             takes = []
-            for share, room in TAKES:
+            for share, room, speed in TAKES:
                 if share and full is None:
                     continue
                 x = round(max(last, a - room) * RATE)
                 y = round(min(len(fresh) / RATE, b + room, max(b, after[0])) * RATE)
                 pcm = fresh[x:y] if not share else (1 - share) * fresh[x:y] + share * full[x:y]
-                takes.append((pcm, x / RATE))
+                takes.append((pcm, speed))
+                began = x / RATE if len(takes) == 1 else began  # words are timed in the first
             last = b
             if b - a < SHORT or np.sqrt(np.mean(takes[0][0] ** 2)) < FAINT:
                 continue
             result = self.words(takes, b - a)
             if result["event"] in SOUNDS or result["language"] not in LANGUAGES:
                 continue
-            pieces = cut(result["tokens"], [t + result["began"] - a for t in result["times"]], a, b)
+            pieces = cut(result["tokens"], [t + began - a for t in result["times"]], a, b)
             if not done:  # its last sentence is still being said
                 edge = origin + round((pieces.pop()[1] if len(pieces) > 1 else b) * RATE)
             for text, x, y in pieces:

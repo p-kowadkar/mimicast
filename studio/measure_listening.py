@@ -2,7 +2,7 @@
 
     ../benchmarks/.venv/bin/python measure_listening.py [ja ko en gaps mixed] [--target hi] [--told] [--noise 2.5]
 
-`ja-tune-0` to `ko-held-2` are the scenes in tests/controls.py, in different voices and with short answers.
+`ja-tune-0` to `ko-last-2` are the scenes in tests/controls.py, in different voices and with short answers.
 
 `spare` is how long before its turn a voice was ready, with the player's shortest delay.
 """
@@ -18,6 +18,7 @@ import shared  # noqa: F401
 import numpy as np
 
 import controls
+from engine import memory
 from fixture import scene
 from listen import distance, letters
 from studio import Models
@@ -86,11 +87,11 @@ def score(name, models, target, told=False, noise=1):
     inside = [h for h in heard if any(t["start"] < (h["start"] + h["end"]) / 2 < t["end"] for t in truth)]
     return {"scene": name, "target": target, "lines": len(truth), "heard_as": len(heard), "missing": missing,
             "invented": len(heard) - len(inside), "overlapping": sum(b["start"] < a["end"] for a, b in zip(heard, heard[1:])),
-            "letters_wrong": f"{100 * errors / size:.0f}%", "heard_exactly": exact, "word_breaks_wrong": word_breaks_wrong,
+            "letters_wrong": f"{errors}/{size} {100 * errors / size:.0f}%", "heard_exactly": exact, "word_breaks_wrong": word_breaks_wrong,
             "wrong_speaker": wrong, "not_sure_who": sum(not h["who"] for h in heard), "speakers_merged": len(names) - len(set(names.values())),
             "language": watch.listener.language(), "languages": sorted({h["language"] for h in heard}),
             "late": sum(s < 0 for s in spare), "least_spare_s": round(min(spare, default=0), 1),
-            "slowest_listen_s": round(max(asked), 2)}, [(round(h["start"], 1), h["who"], h["source"], h["text"]) for h in heard]
+            "slowest_listen_s": round(max(asked), 2), "peak_memory_gb": round(memory() / 1024, 2)}, [(round(h["start"], 1), h["who"], h["source"], h["text"]) for h in heard]
 
 
 def main():
